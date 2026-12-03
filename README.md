@@ -58,23 +58,70 @@ Tiga lapisan:
 2. **Runtime layer — plugin `privacy-guard`.** Health-check route, verifikasi upstream via `/info`, rewrite `baseURL` provider, deteksi kategori data, dan travel log. Plugin **tidak** memasking isi context (agar tidak lossy di session history).
 3. **Policy layer — `AGENTS.md`, skill, agent, command.** Aturan kapan harus masking, cara menangani evidence, dan cara audit.
 
+## Threat Model
+
+| Ancaman | Contoh | Kontrol di sini | Referensi |
+|---|---|---|---|
+| Sensitive information disclosure | Token/customer record/private key masuk prompt | PasteGuard mask + placeholder reversible | OWASP LLM02:2025; NIST AI 600-1 |
+| Data sensitif di tool output | `cat .env`, HTTP history, database dump, stack trace | Deteksi plugin + masking di boundary provider | OWASP LLM02/LLM05:2025 |
+| Prompt injection / indirect injection | Web page/ticket menyuruh model mengeksfiltrasi secret | Tool allowlist, egress guard, approval, output handling | OWASP LLM01:2025; MITRE ATLAS |
+| Excessive agency / tool misuse | Model menjalankan `curl` dengan token atau menghapus data | Least privilege, egress block, permission, sandbox | OWASP LLM06:2025; OWASP Agentic 2026 |
+| System prompt leakage | Model membocorkan instruksi atau kredensial di prompt | Tanpa secret di system prompt, output filtering | OWASP LLM07:2025 |
+| Sensitive data di log | Token mentah di travel log, debug log, CI output | Log metadata-only, redaksi, retensi | ISO/IEC 27002:2022 8.15/8.16; NIST SP 800-92 |
+| Local artifact leak | Secret di report, screenshot, HAR, commit, ticket | Evidence hygiene, redaksi, `.gitignore`, review | ISO/IEC 27037; NIST SP 800-86; RFC 3227 |
+| Provider retention / subprocessor | Aggregator menyimpan prompt atau memakai untuk training | DPA, zero-retention, local model untuk data Restricted | GDPR Art. 28/44-49; EU AI Act |
+| Supply chain | MCP server/plugin/model/package berbahaya | Pinning, provenance, review, least privilege | OWASP LLM03:2025; SLSA/Sigstore/SBOM |
+| Memory/context poisoning | Konten injeksi menetap di memory/RAG | Validasi sumber, isolasi context, review memory | OWASP LLM04:2025; OWASP Agentic 2026 |
+| False sense of security | Menganggap regex sudah menangkap semua secret | Layered control, canary test, review manual | NIST AI RMF MEASURE/MANAGE |
+
+## Keputusan Desain dan Alternatif yang Dievaluasi
+
+Pendekatan yang dipilih adalah **proxy lokal + plugin routing/observability**, bukan plugin yang menimpa isi session.
+
+| Alternatif | Kelebihan | Keterbatasan untuk kasus ini |
+|---|---|---|
+| **PasteGuard (dipilih)** | Reversible per request, restore response + tool-call, dashboard/SQLite, aktif dan teruji | Butuh Docker; GLiNER CPU-bound; satu upstream per instance |
+| `opencode-warden` | Deteksi secret luas, audit, file blocking, evaluasi LLM | Versi terbaru untuk OpenCode 2.x (1.3.0 untuk 1.x); redaksi destruktif; restore tool-call tidak selengkap proxy |
+| `opencode-redactor` | Zero dependency, token reversible, audit JSONL | Registry in-memory; restore terutama write/edit; lossy setelah restart |
+| `opencode-privacy-masking` | Bidirectional, restore semua tool args, IP/hostname stand-in | Tidak ada audit/travel log; mapping tidak persisten |
+| `opencode-cloakpipe` | Proxy/CloakPipe, restore argumen tool | Perlu service eksternal; menambah komponen |
+| `corp-gate` | Vault + proxy multi-client, token `$${...}` | Stack Node/daemon terpisah; konfigurasi lebih besar |
+| Redaction manual / regex saja | Sederhana | Tidak konsisten, tidak reversible, mudah bocor di tool-call/history |
+
+Alasan utama memilih PasteGuard:
+
+1. **Lossless local state** — session history tetap berisi nilai asli; masking dilakukan di setiap request, bukan menimpa history secara permanen.
+2. **Restoration tool-call** — argumen tool dikembalikan ke nilai asli sebelum dieksekusi, jadi `bash`/`read`/`write` tetap berfungsi.
+3. **Observability bawaan** — dashboard dan SQLite request log, ditambah travel log plugin yang metadata-only.
+4. **Pemisahan tanggung jawab** — proxy memasking; plugin hanya memverifikasi route, mencatat, dan memblokir egress berisiko.
+
+Trade-off yang diterima:
+
+- Dua container PasteGuard (~3.7 GB RAM jika keduanya aktif); jalankan satu route jika RAM terbatas.
+- Latensi deteksi PII (GLiNER) linear terhadap ukuran context; context sangat panjang bisa lambat.
+- False positive PII mungkin terjadi; perlu allowlist/threshold tuning.
+- Bergantung pada Docker dan kesehatan service; route yang mati harus terlihat di travel log.
+
 ## Lokasi Project
 
-Core project (repo yang bisa di-push):
+Repo yang bisa di-push:
 
 ```text
 ~/.config/opencode/privacy/
 ```
 
-File integrasi OpenCode berada di luar folder tersebut:
+Semua komponen ada di dalam repo ini. File yang harus dibaca OpenCode dari lokasi live di-symlink **dari path OpenCode menuju file asli di repo** (bukan sebaliknya), sehingga repo tetap self-contained dan symlink tidak rusak saat di-clone.
+
+Live symlink yang dipasang:
 
 ```text
-~/.config/opencode/skill/privacy-guard/SKILL.md
-~/.config/opencode/agent/privacy-auditor.md
-~/.config/opencode/command/privacy-status.md
-~/.config/opencode/AGENTS.md
-~/.config/opencode/opencode.jsonc
+~/.config/opencode/skill/privacy-guard       -> ../privacy/integrations/skill/privacy-guard
+~/.config/opencode/agent/privacy-auditor.md  -> ../privacy/integrations/agent/privacy-auditor.md
+~/.config/opencode/command/privacy-status.md -> ../privacy/integrations/command/privacy-status.md
+~/.config/opencode/AGENTS.md                 -> privacy/integrations/AGENTS.md
 ```
+
+`opencode.jsonc` tidak di-symlink karena berisi konfigurasi lain (MCP, provider, model). Gunakan `integrations/opencode.jsonc.example` sebagai referensi lalu merge manual.
 
 Jangan push seluruh `~/.config/opencode/`: ada `node_modules`, skill lain, konfigurasi MCP, dan file lain yang tidak relevan. Push hanya folder `privacy/` ini.
 
@@ -100,6 +147,16 @@ privacy/
 ├── .gitignore
 ├── privacy-guard.ts                 # plugin OpenCode
 ├── status.sh                        # laporan status terminal
+├── integrations/
+│   ├── AGENTS.md                    # policy global (live: ~/.config/opencode/AGENTS.md)
+│   ├── opencode.jsonc.example       # contoh registrasi plugin + provider
+│   ├── agent/
+│   │   └── privacy-auditor.md       # subagent audit
+│   ├── command/
+│   │   └── privacy-status.md        # command /privacy-status
+│   └── skill/
+│       └── privacy-guard/
+│           └── SKILL.md             # skill privacy-guard
 └── pasteguard/
     ├── config.deepseek.yaml         # upstream https://api.deepseek.com       (:3000)
     ├── config.yaml                  # upstream https://api.experientiallabs.ai (:3001)
@@ -236,15 +293,15 @@ Setting penting di kedua config:
 | `pasteguard/start.sh` | `deepseek`, `experimental`, `both`, `stop`, `status`. Menjalankan compose dan polling `/health`. |
 | `status.sh` | Menampilkan health kedua instance, upstream, route OpenCode, 20 event travel log terakhir, dan statistik PasteGuard. |
 
-### Integrasi OpenCode (di luar repo)
+### Integrasi OpenCode
 
-| File | Fungsi |
-|---|---|
-| `~/.config/opencode/skill/privacy-guard/SKILL.md` | Skill: secret detection rules, PII, evidence hygiene, travel log, troubleshooting. |
-| `~/.config/opencode/agent/privacy-auditor.md` | Subagent read-only untuk audit file/report/HAR/screenshot sebelum sharing. |
-| `~/.config/opencode/command/privacy-status.md` | Command `/privacy-status` untuk menjalankan `status.sh` dan merangkum. |
-| `~/.config/opencode/AGENTS.md` | Policy global yang dimuat setiap sesi. |
-| `~/.config/opencode/opencode.jsonc` | Registrasi plugin: `"plugin": ["./privacy/privacy-guard.ts"]`. |
+| File di repo | Live path (symlink) | Fungsi |
+|---|---|---|
+| `integrations/skill/privacy-guard/SKILL.md` | `~/.config/opencode/skill/privacy-guard` | Skill: secret detection rules, PII, evidence hygiene, travel log, troubleshooting. |
+| `integrations/agent/privacy-auditor.md` | `~/.config/opencode/agent/privacy-auditor.md` | Subagent read-only untuk audit file/report/HAR/screenshot sebelum sharing. |
+| `integrations/command/privacy-status.md` | `~/.config/opencode/command/privacy-status.md` | Command `/privacy-status` untuk menjalankan `status.sh` dan merangkum. |
+| `integrations/AGENTS.md` | `~/.config/opencode/AGENTS.md` | Policy global yang dimuat setiap sesi. |
+| `integrations/opencode.jsonc.example` | — | Template registrasi plugin dan provider; merge manual ke `opencode.jsonc`. |
 
 ## Cara Menjalankan
 
@@ -263,7 +320,20 @@ Setting penting di kedua config:
    ~/.config/opencode/privacy/
    ```
 
-2. Pastikan file integrasi OpenCode ada di path yang tercantum di atas.
+2. Buat symlink dari path OpenCode ke file asli di repo. Backup dulu jika path tersebut sudah berisi konfigurasi lain:
+
+   ```bash
+   mkdir -p ~/.config/opencode/skill ~/.config/opencode/agent ~/.config/opencode/command
+
+   rm -rf ~/.config/opencode/skill/privacy-guard
+   ln -s ../privacy/integrations/skill/privacy-guard ~/.config/opencode/skill/privacy-guard
+
+   ln -sfn ../privacy/integrations/agent/privacy-auditor.md ~/.config/opencode/agent/privacy-auditor.md
+   ln -sfn ../privacy/integrations/command/privacy-status.md ~/.config/opencode/command/privacy-status.md
+   ln -sfn privacy/integrations/AGENTS.md ~/.config/opencode/AGENTS.md
+   ```
+
+   Arah symlink sengaja dari **path OpenCode menuju repo**, bukan sebaliknya. Dengan begitu repo berisi file asli yang ikut ter-push, dan OpenCode tetap membaca path standarnya.
 
 3. Daftarkan plugin di `~/.config/opencode/opencode.jsonc`:
 
@@ -387,6 +457,103 @@ jq -s '[.[] | select(.ts >= (now-86400|todate)) | .detections // {} | to_entries
 
 Catatan: `context.outbound` bisa menunjukkan `action:"unresolved"` pada request pertama sebuah sesi karena hook transform berjalan sebelum status provider diketahui; status otoritatif ada di `model.dispatch` setelahnya (`delegated`).
 
+## Pemetaan Standar dan Kepatuhan
+
+Ini adalah titik awal, bukan sertifikasi. Validasi dengan legal/compliance dan auditor yang berwenang.
+
+| Framework / standar | Area kontrol | Peran setup ini | Gap / tindakan |
+|---|---|---|---|
+| GDPR (EU 2016/679) Art. 5, 25, 32, 33/34, 35 | Minimization, privacy by design, security, breach, DPIA | Masking provider-bound, log, klasifikasi data | DPA, retensi, DPIA, dasar hukum, proses breach |
+| EU AI Act (Regulation (EU) 2024/1689) | Risk management, data governance, logging, transparency, human oversight | Masking lokal, travel log, approval gate | Klasifikasi risiko, conformity assessment, dokumentasi teknis |
+| ISO/IEC 42001:2023 | AI management system | Policy, role, monitoring, incident handling | Scope AIMS, risk register, audit internal |
+| ISO/IEC 27001:2022 / 27002:2022 | 5.34 privacy, 8.10 deletion, 8.11 masking, 8.12 DLP, 8.15 logging, 8.16 monitoring, 8.33 test data | Masking, logging, evidence hygiene | Scope ISMS, risk treatment, supplier management |
+| ISO/IEC 27701:2019 | PII controller/processor | Klasifikasi, masking, retensi | PIA, records of processing |
+| NIST AI RMF 1.0 (AI 100-1) | GOVERN, MAP, MEASURE, MANAGE | Policy, threat model, test, monitoring | Risk register formal, pengukuran kontinu |
+| NIST AI 600-1 | Generative AI risks (data privacy, security, information integrity) | Masking, logging, human review | Evaluasi model/provider, program red-team |
+| NIST SP 800-53 Rev. 5 | AC-4, AU-2/3/9, SC-7/8/28, SI-12, PT-2..5, PM-25, IR-4/6 | Egress control, logging, retensi, incident | Baseline kontrol dan assessment formal |
+| NIST SP 800-122 | PII confidentiality | Klasifikasi, minimisasi, masking | PII inventory dan impact assessment |
+| NIST SP 800-188 / ISO/IEC 20889:2018 | De-identification | Pseudonymization/redaction | Re-identification risk assessment |
+| NIST SP 800-86 / ISO/IEC 27037:2012 / RFC 3227 | Digital evidence | Chain of custody, hashing, preservation | SOP evidence dan storage formal |
+| PCI DSS 4.0.1 Req 3, 4, 10 | PAN protection, transmission, logging | PAN masking, egress control, log review | CDE scope, key management, validasi QSA |
+| HIPAA 45 CFR 164.514, 164.312, 164.502(b) | De-identification, technical safeguards, minimum necessary | PHI masking, akses, minimisasi | BAA, risk analysis, audit control |
+| UU PDP No. 27/2022 | Perlindungan data pribadi, keamanan, breach notification | Klasifikasi, masking, logging | Dasar hukum, DPO, prosedur notifikasi |
+| SOC 2 (Security, Confidentiality, Privacy) | CC6, CC7, P series | Logical access, monitoring, retensi | Pengumpulan evidence dan mapping auditor |
+| OWASP LLM Top 10 2025 | LLM01, LLM02, LLM05, LLM06, LLM07 | Kontrol injeksi/eksfiltrasi, masking, output handling, agency limit | Testing model-level dan runtime detection |
+| OWASP Agentic Top 10 2026 | Goal hijack, tool misuse, privilege abuse, memory poisoning, inter-agent | Tool allowlist, egress guard, approval, logging | Threat model agent dan red-team |
+| MITRE ATLAS | Adversarial ML techniques | Threat-informed testing | Deteksi spesifik teknik |
+| NIST CSF 2.0 | Govern, Identify, Protect, Detect, Respond, Recover | Policy, kontrol, logging, incident | Maturity assessment program |
+
+## Batasan dan Residual Risk
+
+- **Local compromise.** Jika host/akun pengguna sudah dikompromikan, masking tidak melindungi nilai asli di memori, session history, atau SQLite.
+- **Provider retention.** Masking mengurangi data yang dikirim, tetapi provider tetap menerima metadata, struktur prompt, dan pola. DPA/zero-retention tetap diperlukan.
+- **Semantic PII.** GLiNER dapat melewatkan nama/alamat yang tidak umum atau salah klasifikasi; regex tidak mendeteksi nama.
+- **False positive/negative.** Regex bisa salah menandai kode/hash sebagai secret, atau melewatkan format baru. Gunakan test corpus dan review.
+- **Tool blind spots.** Tool yang tidak melalui `tool.execute.*` (mis. proses eksternal, browser extension, MCP khusus) bisa tidak terpantau plugin; proxy tetap melindungi provider bila request melewatinya.
+- **Non-LLM egress.** Plugin tidak memblokir semua exfiltrasi (mis. upload file, DNS, email) kecuali diaktifkan aturan tambahan.
+- **Performance.** PII detection menambah latensi; context panjang bisa sangat lambat. Gunakan `/compact`/sesi baru.
+- **Dashboard content.** Dashboard menyimpan masked preview; tetap batasi akses dan retensi.
+- **Log integrity.** Travel log lokal bisa dimodifikasi oleh pemilik mesin; untuk bukti formal gunakan hashing, akses terbatas, dan penyimpanan terpisah.
+- **Bukan pengganti kontrol organisasi.** Ini kontrol teknis; bukan pengganti DPA, DPIA, ISO certification, atau legal review.
+
+## Test Plan
+
+Test data harus sintetis. Jangan memakai secret produksi.
+
+1. **Canary secret:** `/api/mask` mengganti fake AWS key/GitHub token/private key menjadi placeholder; raw value tidak ada di output.
+2. **Canary PII:** fake email/phone/person/credit card (Luhn valid) terdeteksi dan dimasking.
+3. **False-positive corpus:** kode, UUID, SHA-256, semver, timestamp, RFC1918 IP, public IP, path, base64 non-secret.
+4. **End-to-end:** sesi OpenCode baru menghasilkan `model.dispatch` `guarded:true`, `action:"delegated"`.
+5. **Restore:** response placeholder dikembalikan ke nilai lokal; tool-call args dieksekusi dengan nilai asli.
+6. **Fail-closed:** `PRIVACY_REQUIRE_GUARD=1` + PasteGuard mati => model call diblokir.
+7. **Egress block:** `PRIVACY_EGRESS=block` + fake secret di `curl` => `tool.blocked`.
+8. **Strict context:** `PRIVACY_STRICT=1` + route mati + secret di context => `context.blocked`.
+9. **Rotation:** rotasi credential test; nilai lama tidak muncul di log/artifact.
+10. **Performance:** ukur latency untuk context 10 KB/100 KB/500 KB; dokumentasikan batas operasional.
+
+## Runbook Operasional
+
+### Start / stop / status
+
+```bash
+~/.config/opencode/privacy/pasteguard/start.sh both
+~/.config/opencode/privacy/pasteguard/start.sh deepseek
+~/.config/opencode/privacy/pasteguard/start.sh experimental
+~/.config/opencode/privacy/pasteguard/start.sh stop
+~/.config/opencode/privacy/pasteguard/start.sh status
+```
+
+### Perubahan konfigurasi
+
+- Edit config/plugin/skill di repo `~/.config/opencode/privacy/`.
+- Restart PasteGuard jika config PasteGuard berubah.
+- Restart OpenCode jika plugin, `opencode.jsonc`, atau skill berubah dan belum termuat.
+- Verifikasi ulang dengan `/privacy-status` dan `opencode debug config`.
+
+### Rotasi credential
+
+1. Identifikasi credential yang terpapar/dipakai.
+2. Rotasi di provider/cloud/CI.
+3. Invalidasi session/token lama.
+4. Perbarui secret store/file dengan permission `0600`.
+5. Re-scan artifact dan travel log.
+
+### Insiden dugaan kebocoran
+
+1. Stop sesi/route/tool.
+2. Revoke credential dan hapus artifact dari lokasi sharing.
+3. Preserve travel log, PasteGuard log, timestamp; hash evidence.
+4. Assess provider/account/retention/training exposure.
+5. Rotate dan invalidate.
+6. Notify sesuai kontrak/hukum (GDPR Art. 33/34, UU PDP).
+7. Root cause dan regression test; update rules.
+
+### Retensi dan pemusnahan
+
+- Travel log: rotasi 10 MB; simpan sesuai kebutuhan engagement.
+- PasteGuard: `retention_days` (default 30), sesuaikan dengan kontrak.
+- Evidence: ikuti retention client; hapus salinan sementara; sanitasi media (NIST SP 800-88).
+
 ## Keamanan dan Privasi
 
 - PasteGuard hanya listen di `127.0.0.1`; dashboard tidak terbuka ke jaringan.
@@ -411,13 +578,58 @@ Catatan: `context.outbound` bisa menunjukkan `action:"unresolved"` pada request 
 
 ## Referensi
 
+Standar dan framework:
+
+- OWASP Top 10 for LLM Applications 2025 — <https://genai.owasp.org/llm-top-10/> (LLM01 Prompt Injection, LLM02 Sensitive Information Disclosure, LLM03 Supply Chain, LLM04 Data and Model Poisoning, LLM05 Improper Output Handling, LLM06 Excessive Agency, LLM07 System Prompt Leakage, LLM08 Vector and Embedding Weaknesses, LLM09 Misinformation, LLM10 Unbounded Consumption)
+- OWASP Top 10 for Agentic Applications 2026 — <https://genai.owasp.org/top-10-for-agentic-applications-2026/>
+- OWASP ASVS — <https://owasp.org/www-project-application-security-verification-standard/>
+- OWASP WSTG — <https://owasp.org/www-project-web-security-testing-guide/>
+- OWASP Logging Cheat Sheet — <https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html>
+- NIST AI RMF 1.0 (AI 100-1) — <https://doi.org/10.6028/NIST.AI.100-1>
+- NIST AI 600-1 Generative AI Profile — <https://doi.org/10.6028/NIST.AI.600-1>
+- NIST Privacy Framework — <https://www.nist.gov/privacy-framework>
+- NIST SP 800-53 Rev. 5 — <https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final>
+- NIST SP 800-122 (PII) — <https://csrc.nist.gov/pubs/sp/800/122/final>
+- NIST SP 800-188 (De-identification) — <https://csrc.nist.gov/pubs/sp/800/188/final>
+- NIST SP 800-86 (Forensics) — <https://csrc.nist.gov/pubs/sp/800/86/final>
+- NIST SP 800-92 (Log management) — <https://csrc.nist.gov/pubs/sp/800/92/final>
+- NIST SP 800-88 (Media sanitization) — <https://csrc.nist.gov/pubs/sp/800/88/r1/final>
+- NIST SP 800-38G (Format-Preserving Encryption) — <https://csrc.nist.gov/pubs/sp/800/38/g/final>
+- NIST SP 800-115 (Security testing) — <https://csrc.nist.gov/pubs/sp/800/115/final>
+- AICPA SOC 2 Trust Services Criteria — <https://www.aicpa-cima.com/topic/audit-assurance/audit-and-assurance-greater-than-soc-2>
+- NIST CSF 2.0 — <https://www.nist.gov/cyberframework>
+- ISO/IEC 42001:2023 — <https://www.iso.org/standard/81230.html>
+- ISO/IEC 27001:2022 — <https://www.iso.org/standard/27001>
+- ISO/IEC 27002:2022 — <https://www.iso.org/standard/75652.html>
+- ISO/IEC 27701:2019 — <https://www.iso.org/standard/71670.html>
+- ISO/IEC 27037:2012 — <https://www.iso.org/standard/44378.html>
+- ISO/IEC 20889:2018 — <https://www.iso.org/standard/69373.html>
+- ISO/IEC 27035 — <https://www.iso.org/standard/78973.html>
+- GDPR — <https://gdpr-info.eu/>
+- EU AI Act (Regulation (EU) 2024/1689) — <https://eur-lex.europa.eu/eli/reg/2024/1689/oj>
+- PCI DSS 4.0.1 — <https://www.pcisecuritystandards.org/standards/pci-dss/>
+- HIPAA Security Rule / de-identification — <https://www.hhs.gov/hipaa/for-professionals/security/index.html>
+- UU PDP No. 27/2022 — <https://peraturan.bpk.go.id/Details/229798/uu-no-27-tahun-2022>
+- MITRE ATLAS — <https://atlas.mitre.org/>
+- OpenTelemetry GenAI semantic conventions — <https://github.com/open-telemetry/semantic-conventions-genai>
+- CVSS v4.0 — <https://www.first.org/cvss/>
+- PTES — <http://www.pentest-standard.org/>
+- SLSA — <https://slsa.dev/>
+- Sigstore — <https://www.sigstore.dev/>
+
+Tools dan sumber aturan:
+
 - PasteGuard — <https://github.com/sgasser/pasteguard>
 - PasteGuard docs — <https://pasteguard.com/docs>
 - gitleaks — <https://github.com/gitleaks/gitleaks>
 - TruffleHog — <https://github.com/trufflesecurity/trufflehog>
+- detect-secrets — <https://github.com/Yelp/detect-secrets>
+- secretlint — <https://github.com/secretlint/secretlint>
 - Microsoft Presidio — <https://github.com/microsoft/presidio>
-- OWASP LLM Top 10 (LLM06 Sensitive Information Disclosure) — <https://owasp.org/www-project-top-10-for-large-language-model-applications/>
-- OpenTelemetry GenAI semantic conventions — <https://opentelemetry.io/docs/specs/semconv/gen-ai/>
+- Google Cloud DLP — <https://cloud.google.com/dlp>
+- AWS Macie — <https://aws.amazon.com/macie/>
+
+Mapping standar di dokumen ini bersifat informatif dan bukan sertifikasi. Validasi dengan legal/compliance dan auditor yang berwenang.
 
 ## Lisensi
 
