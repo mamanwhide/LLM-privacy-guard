@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+LOG="${PRIVACY_TRAVEL_LOG:-$HOME/.local/share/opencode/privacy/travel-log.jsonl}"
+
+for PORT in 3000 3001; do
+  URL="http://127.0.0.1:${PORT}"
+  echo "== PasteGuard :${PORT} =="
+  if HEALTH="$(curl -fsS --max-time 2 "$URL/health" 2>/dev/null)"; then
+    echo "$HEALTH" | jq . 2>/dev/null || echo "$HEALTH"
+    INFO="$(curl -fsS --max-time 2 "$URL/info" 2>/dev/null || true)"
+    if [ -n "$INFO" ]; then
+      echo "$INFO" | jq '{version,mode,upstream:.providers.openai.base_url,secrets:.secrets_detection.action,scan_roles:.secrets_detection.scan_roles}' 2>/dev/null || true
+    fi
+  else
+    echo "unreachable at $URL"
+  fi
+  echo
+done
+
+echo "== OpenCode provider routes =="
+opencode debug config 2>/dev/null | jq -r '.provider | to_entries[] | select(.value.options.baseURL != null) | "\(.key)\t\(.value.options.baseURL)"' 2>/dev/null || echo "unable to read config"
+
+echo
+echo "== Travel log (last 20 events) =="
+if [ -f "$LOG" ]; then
+  tail -n 400 "$LOG" | jq -c 'select(.event=="guard.start" or .event=="guard.route" or .event=="guard.route.skipped" or .event=="model.dispatch" or .event=="context.outbound" or .event=="tool.before" or .event=="tool.after" or .event=="tool.blocked" or .event=="context.blocked" or .event=="model.blocked") | {ts,event,provider,model,guarded,action,status,route,routes,detections,placeholders,tool,sensitiveFiles,network,reason}' 2>/dev/null | tail -n 20
+else
+  echo "no travel log yet"
+fi
+
+echo
+echo "== PasteGuard stats =="
+curl -fsS --max-time 2 "http://127.0.0.1:3000/dashboard/api/stats" 2>/dev/null | jq '{total_requests,pii_requests,proxy_requests,requests_last_hour,entity_breakdown,mode}' 2>/dev/null || echo "dashboard unavailable on :3000"

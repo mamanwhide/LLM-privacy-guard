@@ -1,0 +1,10 @@
+pasteguard/data/
+*.db
+*.db-shm
+*.db-wal
+*.jsonl
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store

@@ -1,0 +1,28 @@
+services:
+  pasteguard-deepseek:
+    image: ghcr.io/sgasser/pasteguard:0.9.11
+    container_name: pasteguard-deepseek
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./config.deepseek.yaml:/pasteguard/config.yaml:ro
+      - ./data/deepseek:/pasteguard/data
+    environment:
+      - ORT_DISABLE_TELEMETRY=1
+    group_add:
+      - "1000"
+    restart: unless-stopped
+
+  pasteguard-experimental:
+    image: ghcr.io/sgasser/pasteguard:0.9.11
+    container_name: pasteguard-experimental
+    ports:
+      - "127.0.0.1:3001:3000"
+    volumes:
+      - ./config.yaml:/pasteguard/config.yaml:ro
+      - ./data/experimental:/pasteguard/data
+    environment:
+      - ORT_DISABLE_TELEMETRY=1
+    group_add:
+      - "1000"
+    restart: unless-stopped

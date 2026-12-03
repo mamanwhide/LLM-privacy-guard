@@ -1,0 +1,90 @@
+mode: mask
+
+server:
+  port: 3000
+  host: "0.0.0.0"
+  request_timeout: 600
+
+providers:
+  openai:
+    base_url: https://api.experientiallabs.ai/v1
+  anthropic:
+    base_url: https://api.anthropic.com
+
+masking:
+  show_markers: false
+  marker_text: "[protected]"
+
+  allowlist:
+    - pattern: "localhost"
+    - pattern: "127.0.0.1"
+    - pattern: "0.0.0.0"
+
+  # Tambahkan nama client/project Anda di sini secara lokal.
+  # Jangan commit nama client nyata ke repo publik.
+  # denylist:
+  #   - pattern: "ACME"
+  #     type: CLIENT_NAME
+  #   - pattern: 'CUST-\d{6}'
+  #     type: CUSTOMER_ID
+  #     regex: true
+  denylist: []
+
+pii_detection:
+  enabled: true
+  detector_url: ${DETECTOR_URL:-http://localhost:5002}
+  detector_timeout: 180
+  phone_regions: [ID, SG, MY, US, GB, AU]
+  score_threshold: 0.7
+  entities:
+    - PERSON
+    - LOCATION
+    - EMAIL_ADDRESS
+    - PHONE_NUMBER
+    - CREDIT_CARD
+    - IBAN_CODE
+    - IP_ADDRESS
+    - VAT_CODE
+    - CN_RESIDENT_ID
+  scan_roles:
+    - user
+    - tool
+    - function
+    - mcp
+    - system
+    - developer
+    - assistant
+
+secrets_detection:
+  enabled: true
+  action: mask
+  entities:
+    - OPENSSH_PRIVATE_KEY
+    - PEM_PRIVATE_KEY
+    - API_KEY_SK
+    - API_KEY_AWS
+    - API_KEY_GITHUB
+    - JWT_TOKEN
+    - BEARER_TOKEN
+    - ENV_PASSWORD
+    - ENV_SECRET
+    - CONNECTION_STRING
+  max_scan_chars: 0
+  log_detected_types: true
+  scan_roles:
+    - user
+    - tool
+    - function
+    - mcp
+    - system
+    - developer
+    - assistant
+
+logging:
+  driver: sqlite
+  database: /pasteguard/data/pasteguard.db
+  retention_days: 30
+  log_masked_content: true
+
+dashboard:
+  enabled: true
