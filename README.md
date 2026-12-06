@@ -1,6 +1,6 @@
-# Privacy Guard for OpenCode
+# Privacy Guard for LLM
 
-Layer privasi lokal untuk OpenCode: **secret/PII masking sebelum request mencapai provider LLM**, **reversible restoration** untuk response dan tool call, serta **travel log** observability. Semua nilai asli tetap di mesin lokal; provider hanya melihat placeholder.
+Layer privasi lokal untuk LLM: **secret/PII masking sebelum request mencapai provider LLM**, **reversible restoration** untuk response dan tool call, serta **travel log** observability. Semua nilai asli tetap di mesin lokal; provider hanya melihat placeholder.
 
 ## TL;DR
 
@@ -695,4 +695,4 @@ Mapping standar di dokumen ini bersifat informatif dan bukan sertifikasi. Valida
 
 ## Lisensi
 
-Plugin dan dokumentasi: MIT. Tambahkan file `LICENSE` sebelum publish jika ingin lisensi ini berlaku formal. PasteGuard memiliki lisensi Apache-2.0; lihat repo upstream untuk detail.
+_TBD_
