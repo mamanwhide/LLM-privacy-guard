@@ -138,7 +138,7 @@ Detection is layered: deterministic regex + validators, semantic PII, and human 
 ### Detection engineering rules
 
 - Prefer high-confidence patterns with validators (Luhn, base64 decode, entropy, context).
-- Avoid masking structural fields (`model`, `role`, `tool`, file paths, IDs) unless they are themselves sensitive.
+- Avoid masking structural fields (`model`, `role`, `tool`, file paths, IDs, entity labels such as `LOCATION`/`PERSON` in status metadata) unless they are themselves sensitive.
 - Use allowlists for known non-sensitive literals and test fixtures; never allowlist a credential to make a test pass.
 - Use denylists for client/project names and internal identifiers that regex cannot infer.
 - Keep rules versioned and test them against a false-positive corpus.
@@ -157,6 +157,12 @@ Detection is layered: deterministic regex + validators, semantic PII, and human 
 | Tokenize / vault | Yes, with vault | Long-lived secrets; requires a local vault and access control |
 | Format-preserving encryption | Yes, with key | Structured fields that must keep format (FF1/FF3-1; NIST SP 800-38G) |
 | Irreversible redaction | No | Reports, screenshots, commits, tickets, public evidence |
+
+Masking is egress-only: PasteGuard masks the provider-bound request and restores the response. Local session history, tool results, the TUI, and operator-facing status output stay lossless; do not apply masking or redaction to them. Redaction is for artifacts that leave the machine (shared reports, tickets, commits, screenshots, HAR).
+
+Fast profile (default): `pii_detection.enabled: false` plus regex denylist masks secrets, domains, email, phone, public IP, and common card numbers. Semantic names/locations require `pii_detection.enabled: true`; GLiNER is CPU-bound and can time out on large contexts. Do not claim semantic PII protection when the fast profile is active.
+
+Operator control: `privacy-ctl enable|disable|status|backup|restore` runs from a terminal, changes `opencode.jsonc`, and requires an OpenCode restart. Agents must not disable or bypass the guard without explicit user approval.
 
 ### Placeholder conventions
 
@@ -193,7 +199,7 @@ Placeholders must be:
 1. **Discover.** Identify the data types, sources, destinations, and tools involved.
 2. **Classify.** Assign Public/Internal/Confidential/Restricted using the table above.
 3. **Minimize.** Remove unnecessary fields, rows, files, and context before sending.
-4. **Mask.** Use PasteGuard for provider-bound traffic; use irreversible redaction for evidence.
+4. **Mask.** Use PasteGuard for the provider-bound request and let it restore the response. Keep the local session/TUI/status output lossless; use irreversible redaction only for shared evidence.
 5. **Verify.** Confirm `/health`, `/info`, baseURL, and a masking canary.
 6. **Use.** Work locally with restored values only where needed.
 7. **Log.** Record types/counts/destinations in the travel log; never raw values.
@@ -347,7 +353,7 @@ Run these after installation and after any change:
 6. **Dashboard:** the request appears with the expected secret/PII type and a masked preview; the raw canary is absent.
 7. **Restore:** a model response containing a placeholder is restored locally (test with a fake value and a cooperative prompt).
 8. **False positives:** run a corpus of code, docs, UUIDs, hashes, versions, timestamps, private IPs, and public IPs; tune allowlists.
-9. **Fail-closed:** with `PRIVACY_REQUIRE_GUARD=1`, stop PasteGuard and confirm model calls are blocked.
+9. **Fail-closed:** stop PasteGuard and confirm model calls are blocked. There is no env/option to disable the guard or fail open.
 10. **Egress:** with `PRIVACY_EGRESS=block`, attempt a network tool call containing a fake secret and confirm it is blocked.
 11. **Rotation:** rotate a test credential and confirm old values no longer appear in logs/artifacts.
 12. **Performance:** measure PII scan latency on representative context sizes; compact or start a new session if needed.
@@ -374,7 +380,7 @@ Do not delete evidence to "clean up" before the incident owner reviews it.
 | Symptom | Likely cause | Action |
 |---|---|---|
 | `guarded:false` / `unprotected` | PasteGuard down, degraded, or upstream mismatch | Start the correct route; check `/health` and `/info`; restart OpenCode |
-| `route.skipped: provider_not_in_config` | Provider not defined in `opencode.jsonc` | Add provider config with `options.baseURL`; restart |
+| `provider_not_routed` | Provider mapped but not rewritten by the `config` hook | Ensure the plugin is loaded and restart OpenCode |
 | `context.outbound` shows `unresolved` | Transform ran before provider state was known | Check the following `model.dispatch`; it is authoritative |
 | Placeholder appears in a tool call | Copied across requests or manual paste | Do not copy placeholders; rerun with the proxy active |
 | Too many false positives | Broad regex, threshold too low, missing allowlist | Add exact allowlists; raise threshold; test corpus |

@@ -5,7 +5,8 @@ services:
     ports:
       - "127.0.0.1:3000:3000"
     volumes:
-      - ./config.deepseek.yaml:/pasteguard/config.yaml:ro
+      - ./config.deepseek.runtime.yaml:/pasteguard/config.yaml:ro
+      - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
       - ./data/deepseek:/pasteguard/data
     environment:
       - ORT_DISABLE_TELEMETRY=1
@@ -19,8 +20,54 @@ services:
     ports:
       - "127.0.0.1:3001:3000"
     volumes:
-      - ./config.yaml:/pasteguard/config.yaml:ro
+      - ./config.experimental.runtime.yaml:/pasteguard/config.yaml:ro
+      - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
       - ./data/experimental:/pasteguard/data
+    environment:
+      - ORT_DISABLE_TELEMETRY=1
+    group_add:
+      - "1000"
+    restart: unless-stopped
+
+  pasteguard-opencode:
+    image: ghcr.io/sgasser/pasteguard:0.9.11
+    container_name: pasteguard-opencode
+    ports:
+      - "127.0.0.1:3002:3000"
+    volumes:
+      - ./config.opencode.runtime.yaml:/pasteguard/config.yaml:ro
+      - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./data/opencode:/pasteguard/data
+    environment:
+      - ORT_DISABLE_TELEMETRY=1
+    group_add:
+      - "1000"
+    restart: unless-stopped
+
+  pasteguard-openai:
+    image: ghcr.io/sgasser/pasteguard:0.9.11
+    container_name: pasteguard-openai
+    ports:
+      - "127.0.0.1:3003:3000"
+    volumes:
+      - ./config.openai.runtime.yaml:/pasteguard/config.yaml:ro
+      - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./data/openai:/pasteguard/data
+    environment:
+      - ORT_DISABLE_TELEMETRY=1
+    group_add:
+      - "1000"
+    restart: unless-stopped
+
+  pasteguard-openrouter:
+    image: ghcr.io/sgasser/pasteguard:0.9.11
+    container_name: pasteguard-openrouter
+    ports:
+      - "127.0.0.1:3004:3000"
+    volumes:
+      - ./config.openrouter.runtime.yaml:/pasteguard/config.yaml:ro
+      - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./data/openrouter:/pasteguard/data
     environment:
       - ORT_DISABLE_TELEMETRY=1
     group_add:

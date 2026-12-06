@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+BASE="$HOME/.config/opencode"
+CONFIG="${PRIVACY_OPENCODE_CONFIG:-$BASE/opencode.jsonc}"
+START="$BASE/privacy/pasteguard/start.sh"
+DRY_RUN=0
+KEEP_CONTAINERS=0
+RESTORE_FROM=""
+CMD="${1:-status}"
+shift || true
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config)
+      CONFIG="$2"
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    --keep-containers)
+      KEEP_CONTAINERS=1
+      shift
+      ;;
+    --from)
+      RESTORE_FROM="$2"
+      shift 2
+      ;;
+    *)
+      echo "unknown option: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+toggle_plugin() {
+  local mode="$1"
+  python3 - "$CONFIG" "$mode" "$DRY_RUN" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+mode = sys.argv[2]
+dry = sys.argv[3] == "1"
+text = path.read_text()
+match = re.search(r'("plugin"\s*:\s*)\[(.*?)\]', text, re.S)
+entries = json.loads("[" + match.group(2) + "]") if match else []
+
+def ours(entry):
+    if isinstance(entry, str):
+        return "privacy-guard.ts" in entry
+    if isinstance(entry, list) and entry and isinstance(entry[0], str):
+        return "privacy-guard.ts" in entry[0]
+    return False
+
+if mode == "disable":
+    updated = [entry for entry in entries if not ours(entry)]
+elif mode == "enable":
+    updated = list(entries)
+    if not any(ours(entry) for entry in updated):
+        updated.append("./privacy/privacy-guard.ts")
+else:
+    print(f"unknown mode: {mode}", file=sys.stderr)
+    sys.exit(2)
+
+if updated == entries and match is not None:
+    print("unchanged")
+    sys.exit(0)
+
+rendered = "[]" if not updated else "[\n" + ",\n".join("    " + json.dumps(entry) for entry in updated) + "\n  ]"
+if match is not None:
+    text = text[: match.start()] + match.group(1) + rendered + text[match.end() :]
+else:
+    insertion = f'  "plugin": {rendered},\n'
+    schema = re.search(r'^\s*"\$schema"\s*:\s*"[^"]*"\s*,\s*$', text, re.M)
+    if schema:
+        text = text[: schema.end()] + insertion + text[schema.end() :]
+    else:
+        brace = text.find("{")
+        text = text[: brace + 1] + "\n" + insertion + text[brace + 1 :]
+
+print("would-change" if dry else "changed")
+if not dry:
+    path.write_text(text)
+PY
+}
+
+plugin_status() {
+  python3 - "$CONFIG" <<'PY'
+import json
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = path.read_text()
+match = re.search(r'("plugin"\s*:\s*)\[(.*?)\]', text, re.S)
+entries = json.loads("[" + match.group(2) + "]") if match else []
+enabled = any(
+    (isinstance(entry, str) and "privacy-guard.ts" in entry)
+    or (isinstance(entry, list) and entry and isinstance(entry[0], str) and "privacy-guard.ts" in entry[0])
+    for entry in entries
+)
+print("enabled" if enabled else "disabled")
+PY
+}
+
+case "$CMD" in
+  enable)
+    echo "plugin: enabling"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      "$START" all
+      toggle_plugin enable
+    else
+      toggle_plugin enable
+    fi
+    echo "plugin config: $CONFIG"
+    echo "restart OpenCode to load the plugin: quit and start OpenCode again"
+    ;;
+  disable)
+    echo "plugin: disabling"
+    toggle_plugin disable
+    if [ "$DRY_RUN" -eq 0 ] && [ "$KEEP_CONTAINERS" -eq 0 ]; then
+      "$START" stop
+    fi
+    echo "plugin config: $CONFIG"
+    if [ "$KEEP_CONTAINERS" -eq 1 ]; then
+      echo "PasteGuard containers kept running"
+    fi
+    echo "restart OpenCode to return to the default (unguarded) mode"
+    ;;
+  status)
+    echo "plugin: $(plugin_status)"
+    echo "config: $CONFIG"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      "$START" status
+    fi
+    ;;
+  backup)
+    stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+    backup="$CONFIG.privacy-backup.$stamp"
+    if [ "$DRY_RUN" -eq 1 ]; then
+      echo "would create $backup"
+    else
+      cp -p "$CONFIG" "$backup"
+      echo "backup: $backup"
+    fi
+    ;;
+  restore)
+    if [ -z "$RESTORE_FROM" ] || [ ! -f "$RESTORE_FROM" ]; then
+      echo "restore requires --from PATH to an existing backup" >&2
+      exit 2
+    fi
+    if [ "$DRY_RUN" -eq 1 ]; then
+      echo "would restore $CONFIG from $RESTORE_FROM"
+    else
+      cp -p "$RESTORE_FROM" "$CONFIG"
+      echo "restored: $CONFIG from $RESTORE_FROM"
+    fi
+    echo "restart OpenCode to load the restored config"
+    ;;
+  *)
+    echo "usage: privacy-ctl [enable|disable|status|backup|restore] [--config PATH] [--dry-run] [--keep-containers] [--from BACKUP]" >&2
+    exit 2
+    ;;
+esac

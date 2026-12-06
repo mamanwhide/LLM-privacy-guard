@@ -25,15 +25,20 @@ const LOG_MAX_BYTES = numberFrom(ENV.PRIVACY_TRAVEL_LOG_MAX_BYTES, 10 * 1024 * 1
 const SCAN_MAX_CHARS = numberFrom(ENV.PRIVACY_SCAN_MAX_CHARS, 2_000_000);
 const MAX_MATCHES_PER_KIND = numberFrom(ENV.PRIVACY_SCAN_MAX_MATCHES, 5_000);
 const EGRESS_MODE = (ENV.PRIVACY_EGRESS || "log").toLowerCase();
-const GUARD_DISABLED = truthy(ENV.PRIVACY_GUARD_DISABLE);
-const AUTO_ROUTE = !truthy(ENV.PRIVACY_GUARD_NO_ROUTE);
-const REQUIRE_GUARD = truthy(ENV.PRIVACY_REQUIRE_GUARD);
 const STRICT = truthy(ENV.PRIVACY_STRICT);
 const PASTEGUARD_PATH = ENV.PASTEGUARD_PATH || "/openai/v1";
+const DISPATCH_HEALTH_TIMEOUT_MS = numberFrom(ENV.PRIVACY_DISPATCH_HEALTH_TIMEOUT_MS, 800);
 const DEFAULT_ROUTES =
-  "deepseek=http://127.0.0.1:3000|api.deepseek.com,experimental=http://127.0.0.1:3001|api.experientiallabs.ai";
+  "deepseek=http://127.0.0.1:3000|api.deepseek.com,experimental=http://127.0.0.1:3001|api.experientiallabs.ai,opencode=http://127.0.0.1:3002|opencode.ai,openai=http://127.0.0.1:3003|api.openai.com,openrouter=http://127.0.0.1:3004|openrouter.ai";
 
-type RouteSpec = { provider: string; base: string; expectedHost?: string };
+type RouteProtocol = "openai" | "anthropic";
+type RouteSpec = {
+  provider: string;
+  base: string;
+  expectedHost?: string;
+  path: string;
+  protocol: RouteProtocol;
+};
 type RouteState = RouteSpec & {
   ok: boolean;
   status: string;
@@ -64,13 +69,15 @@ function hostOf(value: string | undefined): string | undefined {
 function parseRouteSpecs(raw: string): RouteSpec[] {
   const specs: RouteSpec[] = [];
   for (const chunk of raw.split(",")) {
-    const [left, expected] = chunk.split("|").map((part) => part.trim());
+    const [left, expected, rawPath, rawProtocol] = chunk.split("|").map((part) => part.trim());
     const [provider, base] = left.split("=").map((part) => part.trim());
     if (!provider || !base) continue;
     specs.push({
       provider,
       base: normalizeBase(base),
       expectedHost: hostOf(expected),
+      path: rawPath && rawPath.startsWith("/") ? rawPath : PASTEGUARD_PATH,
+      protocol: rawProtocol?.toLowerCase() === "anthropic" ? "anthropic" : "openai",
     });
   }
   return specs;
@@ -534,18 +541,21 @@ async function fetchJson(
   }
 }
 
-async function inspectRoute(spec: RouteSpec): Promise<RouteState> {
-  if (GUARD_DISABLED) return { ...spec, ok: false, status: "disabled" };
-  const timeout = numberFrom(ENV.PASTEGUARD_HEALTH_TIMEOUT_MS, 1500);
-  const health = await fetchJson(`${spec.base}/health`, timeout);
+async function inspectRoute(spec: RouteSpec, timeoutMs: number): Promise<RouteState> {
+  const [health, info] = await Promise.all([
+    fetchJson(`${spec.base}/health`, timeoutMs),
+    fetchJson(`${spec.base}/info`, timeoutMs),
+  ]);
   if (!health.ok) {
     return { ...spec, ok: false, status: health.status ? `http_${health.status}` : "unreachable" };
   }
   const status = String(health.json?.status ?? "healthy");
   if (status !== "healthy") return { ...spec, ok: false, status };
-  const info = await fetchJson(`${spec.base}/info`, timeout);
   if (!info.ok) return { ...spec, ok: false, status: "info_unavailable" };
-  const upstreamHost = hostOf(info.json?.providers?.openai?.base_url);
+  const upstreamHost = hostOf(info.json?.providers?.[spec.protocol]?.base_url);
+  if (spec.expectedHost && !upstreamHost) {
+    return { ...spec, ok: false, status: "upstream_unverified" };
+  }
   if (spec.expectedHost && upstreamHost && spec.expectedHost !== upstreamHost) {
     return { ...spec, ok: false, status: "upstream_mismatch", upstream: upstreamHost };
   }
@@ -560,24 +570,28 @@ async function inspectRoute(spec: RouteSpec): Promise<RouteState> {
 
 const PrivacyGuard: Plugin = async ({ client }) => {
   ensureLogDir();
-  const routes = await Promise.all(ROUTE_SPECS.map(inspectRoute));
+  const startupTimeout = numberFrom(ENV.PASTEGUARD_HEALTH_TIMEOUT_MS, 1500);
+  const routes = await Promise.all(ROUTE_SPECS.map((route) => inspectRoute(route, startupTimeout)));
   const routeByProvider = new Map(routes.map((route) => [route.provider, route]));
   const anyGuard = routes.some((route) => route.ok);
   const sessionRoute = new Map<string, { guarded: boolean; provider?: string; status?: string }>();
+  const routedProviders = new Set<string>();
 
   writeLog("guard.start", {
     guarded: anyGuard,
     routes: routes.map((route) => ({
       provider: route.provider,
       base: route.base,
+      path: route.path,
+      protocol: route.protocol,
       ok: route.ok,
       status: route.status,
       expectedHost: route.expectedHost,
       upstream: route.upstream,
       version: route.version,
     })),
-    autoRoute: AUTO_ROUTE,
-    requireGuard: REQUIRE_GUARD,
+    unmappedPolicy: "block",
+    dispatchHealthTimeoutMs: DISPATCH_HEALTH_TIMEOUT_MS,
     strict: STRICT,
     egress: EGRESS_MODE,
   });
@@ -593,7 +607,7 @@ const PrivacyGuard: Plugin = async ({ client }) => {
         level: anyGuard ? "info" : "warn",
         message: anyGuard
           ? `PasteGuard active for: ${healthy.join(", ")}`
-          : "PasteGuard unavailable for all configured providers; provider traffic is NOT masked",
+          : "PasteGuard unavailable for all configured providers; mapped routes are fail-closed",
         extra: { routes: routes.map(({ provider, ok, status }) => ({ provider, ok, status })) },
       },
     });
@@ -601,30 +615,28 @@ const PrivacyGuard: Plugin = async ({ client }) => {
 
   return {
     config: async (cfg) => {
-      if (!AUTO_ROUTE) return;
-      const providers = ((cfg as Record<string, any>).provider || {}) as Record<string, any>;
+      const providers = ((cfg as Record<string, any>).provider ??= {}) as Record<string, any>;
       const routed: string[] = [];
       for (const route of routes) {
-        if (!route.ok) continue;
-        const provider = providers[route.provider];
-        if (!provider) {
-          writeLog("guard.route.skipped", {
-            provider: route.provider,
-            reason: "provider_not_in_config",
-          });
-          continue;
-        }
+        const existing = Boolean(providers[route.provider]);
+        const provider = (providers[route.provider] ??= {}) as Record<string, any>;
         provider.options = provider.options || {};
-        provider.options.baseURL = `${route.base}${PASTEGUARD_PATH}`;
+        provider.options.baseURL = `${route.base}${route.path}`;
+        routedProviders.add(route.provider);
         routed.push(route.provider);
         writeLog("guard.route", {
           provider: route.provider,
-          baseURL: `${route.base}${PASTEGUARD_PATH}`,
+          baseURL: `${route.base}${route.path}`,
+          path: route.path,
+          protocol: route.protocol,
           upstream: route.upstream,
+          ok: route.ok,
+          status: route.status,
+          createdProvider: !existing,
         });
       }
       if (routed.length === 0) {
-        writeLog("guard.route.skipped", { reason: "no_healthy_routes" });
+        writeLog("guard.route.skipped", { reason: "no_mapped_providers" });
       }
     },
 
@@ -632,19 +644,38 @@ const PrivacyGuard: Plugin = async ({ client }) => {
       const provider = input.provider as Record<string, any>;
       const model = input.model as Record<string, any>;
       const providerID = String(model?.providerID ?? provider?.info?.id ?? "");
-      const route = routeByProvider.get(providerID);
-      const guarded = Boolean(route?.ok);
+      const mapped = routeByProvider.get(providerID);
+      const route = mapped ? await inspectRoute(mapped, DISPATCH_HEALTH_TIMEOUT_MS) : undefined;
+      if (route) routeByProvider.set(providerID, route);
+
+      const routed = routedProviders.has(providerID);
+      const guarded = Boolean(route?.ok) && routed;
+      const block = !route || !route.ok || !routed;
       sessionRoute.set(input.sessionID, { guarded, provider: providerID, status: route?.status });
 
-      if (REQUIRE_GUARD && route && !route.ok) {
+      if (block) {
+        const reason = !route
+          ? "provider_not_in_route_map"
+          : !route.ok
+            ? "guard_unavailable"
+            : "provider_not_routed";
         writeLog("model.blocked", {
           session: input.sessionID,
           provider: providerID,
-          reason: "guard_unavailable",
-          status: route.status,
+          reason,
+          status: route?.status,
+          base: route?.base,
+          path: route?.path,
+          protocol: route?.protocol,
+          mapped: Boolean(route),
+          routed,
         });
         throw new Error(
-          `privacy-guard: PasteGuard is required for ${providerID} but ${route.base} is ${route.status}`,
+          !route
+            ? `privacy-guard: provider ${providerID || "(unknown)"} is not in PRIVACY_GUARD_ROUTES; refusing to send unmasked context. Add a route for this provider.`
+            : !route.ok
+              ? `privacy-guard: PasteGuard is required for ${providerID} but ${route.base} is ${route.status}`
+              : `privacy-guard: provider ${providerID} is mapped but was not routed in OpenCode config; refusing to send unmasked context.`,
         );
       }
 
@@ -656,8 +687,16 @@ const PrivacyGuard: Plugin = async ({ client }) => {
         source: provider?.source,
         baseURL: redactUrl(provider?.options?.baseURL),
         guarded,
+        routed,
         route: route
-          ? { ok: route.ok, status: route.status, base: route.base, upstream: route.upstream }
+          ? {
+              ok: route.ok,
+              status: route.status,
+              base: route.base,
+              path: route.path,
+              protocol: route.protocol,
+              upstream: route.upstream,
+            }
           : undefined,
         action: guarded ? "delegated" : route ? "unprotected" : "unmapped",
       });

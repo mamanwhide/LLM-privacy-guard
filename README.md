@@ -90,14 +90,14 @@ Pendekatan yang dipilih adalah **proxy lokal + plugin routing/observability**, b
 
 Alasan utama memilih PasteGuard:
 
-1. **Lossless local state** — session history tetap berisi nilai asli; masking dilakukan di setiap request, bukan menimpa history secara permanen.
+1. **Lossless local state** — session history, tool result, TUI, dan status operator tetap berisi nilai asli; masking dilakukan hanya pada request yang dikirim ke provider, bukan menimpa history lokal secara permanen.
 2. **Restoration tool-call** — argumen tool dikembalikan ke nilai asli sebelum dieksekusi, jadi `bash`/`read`/`write` tetap berfungsi.
 3. **Observability bawaan** — dashboard dan SQLite request log, ditambah travel log plugin yang metadata-only.
 4. **Pemisahan tanggung jawab** — proxy memasking; plugin hanya memverifikasi route, mencatat, dan memblokir egress berisiko.
 
 Trade-off yang diterima:
 
-- Dua container PasteGuard (~3.7 GB RAM jika keduanya aktif); jalankan satu route jika RAM terbatas.
+- Lima container PasteGuard: fast profile tanpa detector ~0,5 GB total; ~6,6 GB jika semua detector semantic aktif. Jalankan subset route atau satu shared detector jika RAM terbatas.
 - Latensi deteksi PII (GLiNER) linear terhadap ukuran context; context sangat panjang bisa lambat.
 - False positive PII mungkin terjadi; perlu allowlist/threshold tuning.
 - Bergantung pada Docker dan kesehatan service; route yang mati harus terlihat di travel log.
@@ -174,28 +174,33 @@ privacy/
    ```text
    deepseek=http://127.0.0.1:3000|api.deepseek.com
    experimental=http://127.0.0.1:3001|api.experientiallabs.ai
+   anthropic=http://127.0.0.1:3005|api.anthropic.com|/anthropic|anthropic
    ```
 
-   Format: `providerID=pasteguardURL|expectedUpstreamHost`.
+   Format: `providerID=pasteguardURL|expectedUpstreamHost|path|protocol`.
+   `path` dan `protocol` opsional; default `path=/openai/v1`, `protocol=openai`.
 
 3. Untuk setiap route, plugin memanggil:
-   - `GET <pasteguardURL>/health` — memastikan proxy + detector hidup.
-   - `GET <pasteguardURL>/info` — memastikan `providers.openai.base_url` sesuai `expectedHost`.
-4. Route yang sehat dan cocok akan di-rewrite:
+   - `GET <pasteguardURL>/health` — memastikan proxy hidup. `services.detector` hanya wajib jika `pii_detection.enabled: true`.
+   - `GET <pasteguardURL>/info` — memastikan `providers.<protocol>.base_url` sesuai `expectedHost`.
+4. **Semua provider yang ter-mapping** di-rewrite ke PasteGuard, terlepas dari status health:
 
    ```text
-   provider.<id>.options.baseURL = <pasteguardURL>/openai/v1
+   provider.<id>.options.baseURL = <pasteguardURL><path>
    ```
 
-5. Jika route tidak sehat atau upstream tidak cocok, provider dibiarkan langsung (fail-open) dan dicatat di travel log. Untuk fail-closed, set `PRIVACY_REQUIRE_GUARD=1`.
+   Ini mencegah egress langsung jika PasteGuard sedang mati.
+5. **Fail-closed tanpa bypass runtime.** Provider ter-mapping yang route-nya tidak sehat **diblokir** (`model.blocked`); provider yang tidak ter-mapping juga diblokir. Tidak ada env/opsi slash untuk fail-open. Enable/disable plugin hanya lewat operator CLI `privacy-ctl` dari terminal (mengubah config + restart), bukan dari sesi model.
+6. `chat.params` memeriksa ulang `/health` + `/info` pada setiap dispatch (timeout `PRIVACY_DISPATCH_HEALTH_TIMEOUT_MS`, default 800 ms). Karena `baseURL` semua provider ter-mapping sudah diarahkan ke PasteGuard, route yang pulih langsung dilayani dan route yang turun diblokir tanpa egress langsung.
 
 ### 2. Request model
 
-1. OpenCode memanggil `chat.params` — plugin mencatat sesi, provider, model, dan status guard; jika `PRIVACY_REQUIRE_GUARD=1` dan route mati, request diblokir.
+1. OpenCode memanggil `chat.params` — plugin memeriksa ulang kesehatan route, mencatat sesi/provider/model/status guard, dan memblokir request jika provider tidak ter-mapping atau route tidak sehat. `baseURL` provider ter-mapping sudah diarahkan ke PasteGuard oleh `config` hook.
 2. OpenCode memanggil `experimental.chat.messages.transform` — plugin memindai seluruh context (user/tool/system/assistant), menghitung tipe secret/PII dan placeholder, lalu menulis event `context.outbound`.
 3. HTTP request dikirim ke PasteGuard (karena `baseURL` sudah di-rewrite).
 4. PasteGuard:
-   - mendeteksi secret (`secrets_detection`) dan PII (`pii_detection`),
+   - mendeteksi secret (`secrets_detection`), domain/denylist, dan PII terstruktur (email/phone/IP/card) via `masking.denylist`,
+   - jika `pii_detection.enabled: true`, menambahkan semantic PII (nama/lokasi) via GLiNER,
    - memasking menjadi placeholder `[[TYPE_N]]`,
    - meneruskan request ke upstream dengan header asli,
    - me-restore placeholder di response, termasuk argumen tool call.
@@ -236,7 +241,7 @@ Travel log **tidak pernah** menyimpan nilai secret/PII. Hanya tipe, count, ukura
 |---|---|
 | `truthy`, `numberFrom` | Parsing environment variable (boolean/number) dengan fallback. |
 | `normalizeBase`, `hostOf` | Normalisasi URL PasteGuard dan ekstraksi host upstream. |
-| `parseRouteSpecs` | Parsing `PRIVACY_GUARD_ROUTES` menjadi `{ provider, base, expectedHost }`. |
+| `parseRouteSpecs` | Parsing `PRIVACY_GUARD_ROUTES` menjadi `{ provider, base, expectedHost, path, protocol }`. |
 | `ensureLogDir`, `rotateLog`, `writeLog` | Membuat direktori log `0700`, rotasi 10 MB, append JSONL dengan permission `0600`. |
 | `luhnValid` | Validasi nomor kartu kredit (Luhn) sebelum dihitung sebagai `CREDIT_CARD`. |
 | `isPublicIpv4` | Filter IP publik; RFC1918/loopback/link-local/doc-range diabaikan. |
@@ -254,9 +259,9 @@ Travel log **tidak pernah** menyimpan nilai secret/PII. Hanya tipe, count, ukura
 | `hostsFromText` | Ekstraksi host dari URL/ssh/scp/rsync untuk audit egress. |
 | `detectNetwork` | Menentukan apakah tool call melakukan network egress. |
 | `detectSensitiveFiles` | Kategori file sensitif: `dotenv`, `private_key`, `ppk`, `cloud_credentials`, `browser_artifacts`, `pentest_artifacts`. |
-| `fetchJson`, `inspectRoute` | Health-check + verifikasi upstream via `/health` dan `/info`. |
-| `config` hook | Rewrite `provider.<id>.options.baseURL` ke PasteGuard untuk route sehat. |
-| `chat.params` hook | Log `model.dispatch`; fail-closed jika `PRIVACY_REQUIRE_GUARD=1` dan route mati. |
+| `fetchJson`, `inspectRoute` | Health-check + verifikasi upstream via `/health` dan `/info` (protocol-aware, paralel, timeout per-dispatch). |
+| `config` hook | Rewrite `provider.<id>.options.baseURL` ke PasteGuard untuk **semua** provider ter-mapping (fail-closed), terlepas dari health saat startup. |
+| `chat.params` hook | Health-check per dispatch; log `model.dispatch`; fail-closed untuk provider tak ter-mapping atau route mati. |
 | `experimental.chat.messages.transform` hook | Scan context sebelum dikirim; log `context.outbound`; strict blocking opsional. |
 | `tool.execute.before` hook | Scan args, deteksi egress/file sensitif; block opsional via `PRIVACY_EGRESS=block`. |
 | `tool.execute.after` hook | Scan output tool; log `tool.after` jika ada deteksi. |
@@ -273,14 +278,22 @@ PasteGuard juga menjalankan GLiNER untuk `PERSON`, `LOCATION`, dan address, sert
 |---|---|---|
 | `pasteguard/config.deepseek.yaml` | `https://api.deepseek.com` | `3000` |
 | `pasteguard/config.yaml` | `https://api.experientiallabs.ai/v1` | `3001` |
+| `pasteguard/config.opencode.yaml` | `https://opencode.ai/inference/openai/v1` | `3002` |
+| `pasteguard/config.openai.yaml` | `https://api.openai.com/v1` | `3003` |
+| `pasteguard/config.openrouter.yaml` | `https://openrouter.ai/api/v1` | `3004` |
+| `pasteguard/supervisord.nodetector.conf` | Fast profile; detector tidak dijalankan | — |
+| `pasteguard/supervisord.with-detector.conf` | Semantic PII; detector GLiNER aktif | — |
 
-Setting penting di kedua config:
+Config yang di-commit tidak memuat nama/domain klien. Denylist spesifik engagement disimpan di `pasteguard/denylist.local.yaml` (gitignored); `start.sh` menjalankan `render-config.py` untuk menggabungkannya ke `config.<provider>.runtime.yaml` (gitignored) yang di-mount ke container. Jangan commit file local/runtime.
+
+Setting penting di semua config:
 
 - `mode: mask` — masking reversible (bukan route ke local LLM).
 - `secrets_detection.action: mask` — ganti ke `block` untuk menolak request berisi secret.
 - `secrets_detection.max_scan_chars: 0` — scan seluruh request.
 - `scan_roles` di secrets dan PII mencakup `user`, `tool`, `function`, `mcp`, `system`, `developer`, `assistant` agar history assistant juga dimasking ulang.
-- `pii_detection.detector_timeout: 180` — GLiNER CPU-bound; request ~100 KB bisa ~10 detik.
+- **Profil cepat (default):** `pii_detection.enabled: false` + regex `masking.denylist` untuk email/phone/IP/card/domain. Scan context 50 KB ~1 ms; tidak ada timeout GLiNER.
+- **Profil semantic (opsional):** `pii_detection.enabled: true` menambahkan nama/lokasi via GLiNER. CPU-bound; 50 KB bisa puluhan detik dan 100 KB bisa menabrak `detector_timeout` 180 s. Aktifkan hanya untuk context kecil atau detector yang dipercepat/GPU.
 - `masking.allowlist` — literal yang tidak boleh dimasking (mis. `localhost`).
 - `masking.denylist` — literal yang selalu dimasking, mis. nama client/project dengan `type: CLIENT_NAME`.
 - `logging.driver: sqlite`, `retention_days: 30`, `log_masked_content: true`.
@@ -290,8 +303,10 @@ Setting penting di kedua config:
 
 | Script | Fungsi |
 |---|---|
-| `pasteguard/start.sh` | `deepseek`, `experimental`, `both`, `stop`, `status`. Menjalankan compose dan polling `/health`. |
-| `status.sh` | Menampilkan health kedua instance, upstream, route OpenCode, 20 event travel log terakhir, dan statistik PasteGuard. |
+| `pasteguard/start.sh` | `deepseek`, `experimental`, `opencode`, `openai`, `openrouter`, `both`, `all`, `stop`, `status`. Render config, jalankan compose, polling `/health`. |
+| `pasteguard/render-config.py` | Gabungkan config dasar + `denylist.local.yaml` (gitignored) menjadi `config.<provider>.runtime.yaml` (gitignored). |
+| `privacy-ctl` | `enable`, `disable`, `status`, `backup`, `restore`; toggle plugin di `opencode.jsonc` + container. `--dry-run`, `--keep-containers`, `--config PATH`, `--from BACKUP`. |
+| `status.sh` | Menampilkan health kelima instance, upstream, route OpenCode, 20 event travel log terakhir, statistik PasteGuard, dan memori container. |
 
 ### Integrasi OpenCode
 
@@ -310,7 +325,7 @@ Setting penting di kedua config:
 - Linux dengan Docker + Docker Compose.
 - OpenCode 1.x (`opencode --version`).
 - Port `3000` dan `3001` bebas.
-- RAM: masing-masing container PasteGuard ~1.8 GB; dua-duanya ~3.7 GB. Jika RAM terbatas, jalankan satu route saja.
+- RAM: fast profile tanpa detector ~80–100 MB/container (~0,5 GB untuk 5 container). Dengan detector semantic ~1,3–1,8 GB/container; gunakan satu shared detector atau aktifkan hanya pada route yang perlu.
 
 ### Instalasi
 
@@ -389,6 +404,7 @@ bash ~/.config/opencode/privacy/status.sh
 # Start/stop
 ~/.config/opencode/privacy/pasteguard/start.sh deepseek
 ~/.config/opencode/privacy/pasteguard/start.sh experimental
+~/.config/opencode/privacy/pasteguard/start.sh opencode  # OpenCode Zen / big-pickle, port 3002
 ~/.config/opencode/privacy/pasteguard/start.sh both
 ~/.config/opencode/privacy/pasteguard/start.sh stop
 
@@ -402,11 +418,9 @@ Skill `privacy-guard` akan dimuat saat topik menyentuh secret/PII/evidence. `AGE
 
 | Variable | Default | Fungsi |
 |---|---|---|
-| `PRIVACY_GUARD_ROUTES` | `deepseek=http://127.0.0.1:3000|api.deepseek.com,experimental=http://127.0.0.1:3001|api.experientiallabs.ai` | Mapping provider → PasteGuard URL → expected upstream host. |
-| `PASTEGUARD_PATH` | `/openai/v1` | Path provider OpenAI-compatible di PasteGuard. |
-| `PRIVACY_GUARD_NO_ROUTE` | off | Audit-only; jangan rewrite `baseURL`. |
-| `PRIVACY_GUARD_DISABLE` | off | Anggap guard disabled (tidak route, tidak strict-block). |
-| `PRIVACY_REQUIRE_GUARD` | off | Fail-closed: blokir model call jika route provider mati. |
+| `PRIVACY_GUARD_ROUTES` | `deepseek=http://127.0.0.1:3000|api.deepseek.com,experimental=http://127.0.0.1:3001|api.experientiallabs.ai,opencode=http://127.0.0.1:3002|opencode.ai,openai=http://127.0.0.1:3003|api.openai.com,openrouter=http://127.0.0.1:3004|openrouter.ai` | Mapping `provider=base|expectedHost|path|protocol`; path/protocol opsional. |
+| `PASTEGUARD_PATH` | `/openai/v1` | Path default jika route tidak menentukan `path`. |
+| `PRIVACY_DISPATCH_HEALTH_TIMEOUT_MS` | `800` | Timeout health+info per dispatch. |
 | `PRIVACY_STRICT` | off | Blokir outbound context berisi secret jika route tidak guarded. |
 | `PRIVACY_EGRESS` | `log` | `log`, `block`, atau `off` untuk secret di command network. |
 | `PRIVACY_TRAVEL_LOG` | `~/.local/share/opencode/privacy/travel-log.jsonl` | Override path travel log. |
@@ -415,10 +429,12 @@ Skill `privacy-guard` akan dimuat saat topik menyentuh secret/PII/evidence. `AGE
 | `PRIVACY_SCAN_MAX_MATCHES` | `5000` | Batas match per tipe per scan. |
 | `PASTEGUARD_HEALTH_TIMEOUT_MS` | `1500` | Timeout health/info check saat startup. |
 
+Tidak ada env atau opsi runtime/slash untuk mematikan plugin. `PRIVACY_GUARD_ROUTES` hanya mengubah mapping provider; provider yang tidak dipetakan diblokir, bukan diizinkan unmasked. Enable/disable plugin dilakukan operator lewat `privacy-ctl` dari terminal, lalu restart OpenCode.
+
 Contoh mode ketat:
 
 ```bash
-PRIVACY_REQUIRE_GUARD=1 PRIVACY_STRICT=1 PRIVACY_EGRESS=block opencode
+PRIVACY_STRICT=1 PRIVACY_EGRESS=block opencode
 ```
 
 Dengan `secrets_detection.action: block` di `config.yaml`, request yang mengandung secret akan ditolak PasteGuard dengan HTTP 400.
@@ -496,32 +512,66 @@ Ini adalah titik awal, bukan sertifikasi. Validasi dengan legal/compliance dan a
 - **Log integrity.** Travel log lokal bisa dimodifikasi oleh pemilik mesin; untuk bukti formal gunakan hashing, akses terbatas, dan penyimpanan terpisah.
 - **Bukan pengganti kontrol organisasi.** Ini kontrol teknis; bukan pengganti DPA, DPIA, ISO certification, atau legal review.
 
+## Optimasi Memori
+
+Image PasteGuard membawa GLiNER detector yang dijalankan oleh `supervisord` secara default, bahkan ketika `pii_detection.enabled: false`. Detector inilah sumber utama memori (~1,3–1,5 GB per container).
+
+- **Fast profile (default):** compose me-mount `supervisord.nodetector.conf`, sehingga hanya proses PasteGuard yang berjalan. Hasil ukur: ~90–100 MiB per container; 5 container ~0,5 GB total (sebelumnya ~1,5 GB/container, ~7 GB total).
+- **Semantic PII:** ganti mount menjadi `supervisord.with-detector.conf` dan set `pii_detection.enabled: true` hanya pada route yang benar-benar perlu. Jangan menjalankan kelima container dengan detector.
+- **Shared detector (disarankan untuk semantic PII):** jalankan satu service detector (image yang sama, command `uvicorn detector.app:app --host 0.0.0.0 --port 5002`), lalu set `DETECTOR_URL=http://detector:5002` pada PasteGuard yang membutuhkan semantic PII. Ini menghindari duplikasi model GLiNER.
+- **Monitoring:** `docker stats --no-stream`, `status.sh`, dashboard `/health`; tetapkan alert jika memory container >80% limit. `mem_limit` dapat ditambahkan sebagai guardrail, tetapi jangan terlalu kecil jika semantic PII diaktifkan.
+- **Capacity management:** dokumentasikan baseline RAM, limit, dan alert; ini bagian dari kontrol kapasitas dan ketersediaan sistem.
+
 ## Test Plan
 
 Test data harus sintetis. Jangan memakai secret produksi.
 
 1. **Canary secret:** `/api/mask` mengganti fake AWS key/GitHub token/private key menjadi placeholder; raw value tidak ada di output.
-2. **Canary PII:** fake email/phone/person/credit card (Luhn valid) terdeteksi dan dimasking.
+2. **Canary PII:** fake email/phone/IP/credit card terdeteksi via denylist dan dimasking. Nama/lokasi hanya jika `pii_detection.enabled: true`.
 3. **False-positive corpus:** kode, UUID, SHA-256, semver, timestamp, RFC1918 IP, public IP, path, base64 non-secret.
 4. **End-to-end:** sesi OpenCode baru menghasilkan `model.dispatch` `guarded:true`, `action:"delegated"`.
 5. **Restore:** response placeholder dikembalikan ke nilai lokal; tool-call args dieksekusi dengan nilai asli.
-6. **Fail-closed:** `PRIVACY_REQUIRE_GUARD=1` + PasteGuard mati => model call diblokir.
+6. **Fail-closed:** PasteGuard mati => model call diblokir; tidak ada env/opsi bypass.
 7. **Egress block:** `PRIVACY_EGRESS=block` + fake secret di `curl` => `tool.blocked`.
 8. **Strict context:** `PRIVACY_STRICT=1` + route mati + secret di context => `context.blocked`.
 9. **Rotation:** rotasi credential test; nilai lama tidak muncul di log/artifact.
-10. **Performance:** ukur latency untuk context 10 KB/100 KB/500 KB; dokumentasikan batas operasional.
+10. **Performance:** profil cepat 50 KB ≈ <1 s scan. Jika semantic PII aktif, ukur 10/50/100 KB dan dokumentasikan timeout; jangan pakai semantic untuk context besar.
 
 ## Runbook Operasional
 
 ### Start / stop / status
 
 ```bash
+~/.config/opencode/privacy/pasteguard/start.sh all
 ~/.config/opencode/privacy/pasteguard/start.sh both
 ~/.config/opencode/privacy/pasteguard/start.sh deepseek
 ~/.config/opencode/privacy/pasteguard/start.sh experimental
+~/.config/opencode/privacy/pasteguard/start.sh opencode  # OpenCode Zen / big-pickle, port 3002
+~/.config/opencode/privacy/pasteguard/start.sh openai    # OpenAI, port 3003
+~/.config/opencode/privacy/pasteguard/start.sh openrouter # OpenRouter, port 3004
 ~/.config/opencode/privacy/pasteguard/start.sh stop
 ~/.config/opencode/privacy/pasteguard/start.sh status
 ```
+
+### Enable / disable plugin (operator)
+
+Jalankan dari terminal **di luar OpenCode**. Slash command tidak bisa dipakai untuk mematikan guard yang menggerbangi model call itu sendiri.
+
+```bash
+privacy-ctl status
+privacy-ctl disable                 # hapus plugin dari opencode.jsonc + stop container
+privacy-ctl disable --keep-containers
+privacy-ctl enable                  # start semua PasteGuard + pasang plugin kembali
+privacy-ctl backup                  # backup timestamped opencode.jsonc
+privacy-ctl restore --from <backup> # restore file config tertentu
+privacy-ctl disable --dry-run       # preview tanpa mengubah file/container
+```
+
+- `disable` hanya mengubah array `plugin` dan tidak menulis ulang setting lain; round-trip `disable` → `enable` menghasilkan file yang sama (sudah diuji).
+- `enable` memulai semua instance lalu memasang plugin kembali.
+- Restart OpenCode setelah `enable`/`disable`/`restore`; selama sesi lama masih berjalan, plugin yang sudah termuat tetap aktif.
+- Jika container dihentikan saat sesi berjalan, sesi tersebut akan fail-closed sampai OpenCode di-restart.
+- `backup`/`restore` berguna jika ada perubahan config lain yang ingin dikembalikan persis.
 
 ### Perubahan konfigurasi
 
@@ -562,23 +612,35 @@ Test data harus sintetis. Jangan memakai secret produksi.
 - Jangan menaruh nama client nyata di repo publik. Isi `masking.denylist` secara lokal atau lewat config terpisah.
 - Placeholder bersifat per-request. Jangan menyalin placeholder manual ke argumen tool; gunakan nilai lokal asli atau biarkan PasteGuard yang me-restore.
 - Setelah engagement, rotasi kredensial yang sempat dibaca/dipakai dan bersihkan file sementara.
-- PII detection (GLiNER) CPU-bound. Context sangat panjang bisa membuat request lambat; gunakan `/compact` atau sesi baru, atau set `pii_detection.enabled: false` untuk profil secrets-only.
+- Profil cepat (default) memakai `pii_detection.enabled: false` + regex denylist; semantic PII (nama/lokasi) tidak dimask. Jika semantic PII diperlukan, aktifkan `pii_detection.enabled: true` hanya untuk context kecil atau detector GPU; jika tidak, request 50–100 KB bisa lambat/timeout.
 
 ## Troubleshooting
 
 | Gejala | Penyebab / solusi |
 |---|---|
 | `guarded:false` / `unprotected` | PasteGuard mati, `/health` degraded, atau upstream `/info` tidak cocok. Cek `start.sh status`, `/health`, `/info`; restart OpenCode setelah guard hidup. |
-| `route.skipped: provider_not_in_config` | Provider belum didefinisikan di `opencode.jsonc`; tambahkan blok `provider` dengan `options.baseURL`. |
+| `provider_not_routed` | Provider ter-mapping tetapi tidak berhasil di-rewrite oleh `config` hook. Pastikan plugin termuat dan restart OpenCode. |
 | Provider 429 / insufficient credits | Bukan masalah guard; saldo/provider upstream. Cek log container. |
 | Tool call menerima `[[...]]` | Placeholder berasal dari request lain atau dimasukkan manual. Jangan copy placeholder ke argumen tool. |
-| Request lambat | PII GLiNER memindai context besar. `/compact`, sesi baru, atau nonaktifkan PII sementara. |
-| Dashboard tidak bisa diakses | `dashboard.enabled: false` atau port bukan `127.0.0.1:3000/3001`. |
+| Request lambat | Cek `pii_detection.enabled`. Profil cepat harus `false`; jika `true`, GLiNER memindai context besar. `/compact`, sesi baru, atau kembali ke profil cepat. |
+| `/health` `services:{}` | Normal pada profil cepat (`pii_detection.enabled: false`); detector tidak dipanggil. `status: healthy` sudah cukup. |
+| Dashboard tidak bisa diakses | `dashboard.enabled: false` atau port bukan `127.0.0.1:3000/3001/3002/3003/3004`. |
 | Plugin tidak termuat | Pastikan path plugin benar di `opencode.jsonc`, `~/.config/opencode/node_modules/@opencode-ai/plugin` ada, dan restart OpenCode. |
 
 ## Referensi
 
-Standar dan framework:
+### Referensi nasional (Indonesia)
+
+- **UU No. 27 Tahun 2022 tentang Pelindungan Data Pribadi** — data minimization, keamanan pemrosesan, dan notifikasi insiden.
+- **PP No. 71 Tahun 2019 tentang Penyelenggaraan Sistem dan Transaksi Elektronik** — kewajiban penyelenggara sistem elektronik untuk menjaga kerahasiaan, integritas, ketersediaan, dan akuntabilitas.
+- **Peraturan BSSN No. 8 Tahun 2020 tentang Sistem Pengamanan dalam Penyelenggaraan Sistem Elektronik** — tata kelola keamanan, penilaian risiko, audit, dan penanganan insiden.
+- **SNI ISO/IEC 27001:2022 dan SNI ISO/IEC 27002:2022** — sistem manajemen keamanan informasi; relevan Annex A 8.6 (capacity management), 8.9 (configuration management), 8.15 (logging), 8.16 (monitoring).
+- **Peraturan Menteri Kominfo No. 5 Tahun 2020 tentang Penyelenggara Sistem Elektronik Lingkup Privat** — kewajiban penyelenggara sistem elektronik lingkup privat.
+- **BSSN Indeks KAMI** — baseline evaluasi keamanan sistem elektronik.
+
+Sumber resmi: JDIH BSSN, JDIH Kementerian Komunikasi dan Digital, dan BSN (Badan Standardisasi Nasional).
+
+Standar dan framework internasional:
 
 - OWASP Top 10 for LLM Applications 2025 — <https://genai.owasp.org/llm-top-10/> (LLM01 Prompt Injection, LLM02 Sensitive Information Disclosure, LLM03 Supply Chain, LLM04 Data and Model Poisoning, LLM05 Improper Output Handling, LLM06 Excessive Agency, LLM07 System Prompt Leakage, LLM08 Vector and Embedding Weaknesses, LLM09 Misinformation, LLM10 Unbounded Consumption)
 - OWASP Top 10 for Agentic Applications 2026 — <https://genai.owasp.org/top-10-for-agentic-applications-2026/>

@@ -19,6 +19,28 @@ masking:
     - pattern: "localhost"
     - pattern: "127.0.0.1"
     - pattern: "0.0.0.0"
+    - pattern: '^LOCATION$'
+      regex: true
+    - pattern: '^PERSON$'
+      regex: true
+    - pattern: '^EMAIL_ADDRESS$'
+      regex: true
+    - pattern: '^PHONE_NUMBER$'
+      regex: true
+    - pattern: '^CREDIT_CARD$'
+      regex: true
+    - pattern: '^IBAN_CODE$'
+      regex: true
+    - pattern: '^IP_ADDRESS$'
+      regex: true
+    - pattern: '^VAT_CODE$'
+      regex: true
+    - pattern: '^CN_RESIDENT_ID$'
+      regex: true
+    - pattern: '^CLIENT_NAME$'
+      regex: true
+    - pattern: '^(user|assistant|system|developer|tool|function|mcp|role|content|messages|model|entity|count|status|message|data)$'
+      regex: true
 
   # Tambahkan nama client/project Anda di sini secara lokal.
   # Jangan commit nama client nyata ke repo publik.
@@ -28,10 +50,25 @@ masking:
   #   - pattern: 'CUST-\d{6}'
   #     type: CUSTOMER_ID
   #     regex: true
-  denylist: []
+  denylist:
+    - pattern: '\b[A-Za-z0-9._%+-]{1,64}@(?:[A-Za-z0-9-]{1,63}\.){1,6}[A-Za-z]{2,24}\b'
+      type: EMAIL_ADDRESS
+      regex: true
+    - pattern: '\+[1-9]\d{7,14}'
+      type: PHONE_NUMBER
+      regex: true
+    - pattern: '\b(?:\+62|62|0)8[1-9]\d{6,10}\b'
+      type: PHONE_NUMBER
+      regex: true
+    - pattern: '\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b'
+      type: IP_ADDRESS
+      regex: true
+    - pattern: '\b(?:4\d{12}(?:\d{3})?|5[1-5]\d{14}|3[47]\d{13})\b'
+      type: CREDIT_CARD
+      regex: true
 
 pii_detection:
-  enabled: true
+  enabled: false
   detector_url: ${DETECTOR_URL:-http://localhost:5002}
   detector_timeout: 180
   phone_regions: [ID, SG, MY, US, GB, AU]

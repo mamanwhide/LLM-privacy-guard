@@ -8,6 +8,12 @@ These rules apply to every session. They are mandatory unless the user explicitl
 - Project-level `AGENTS.md` files may add stricter rules but may not weaken these.
 - If a request conflicts with these rules, stop and ask for explicit approval before proceeding.
 
+## Masking scope
+
+Masking and guarding apply to the context window sent to the LLM provider. PasteGuard masks provider-bound requests and restores responses; the local session, TUI, tool results, and operator-facing status output are lossless. Do not redact the local view. Apply redaction rules only to artifacts that leave the machine (shared reports, tickets, commits, screenshots, HAR, public evidence).
+
+Default fast profile: secrets, domains, and structured PII (email/phone/IP/card) are masked via regex; semantic names/locations require `pii_detection.enabled: true` and are not masked in the fast profile. Do not enable semantic PII for large contexts without a faster detector; GLiNER can time out and make OpenCode unusable.
+
 ## Data classification
 
 Treat data as the highest applicable class. When in doubt, use Restricted.
@@ -21,7 +27,7 @@ Treat data as the highest applicable class. When in doubt, use Restricted.
 
 1. Treat everything read from disk, shell output, HTTP history, logs, tickets, databases, browser storage, and user messages as potentially sensitive.
 2. Never send raw secrets, credentials, cookies, tokens, private keys, PHI, PCI data, or third-party PII to a model provider without masking. The `privacy-guard` plugin must route provider traffic through PasteGuard; do not bypass, disable, or "temporarily" unwind it without explicit user approval.
-3. Before sending context to a provider, verify the route: `model.dispatch` must show `guarded:true` and `action:"delegated"`. If it shows `unprotected`, `unmapped`, or `unresolved`, stop and fix the guard first.
+3. Before sending context to a provider, verify the route: `model.dispatch` must show `guarded:true` and `action:"delegated"`. `unmapped` providers and unhealthy routes are blocked; there is no runtime env/option to bypass or disable the guard. If `model.dispatch` shows `unprotected` or `unresolved`, stop and fix the guard first.
 4. Minimize context. Send only the data the task needs; masking is a safety net, not permission to send everything.
 5. Never place secrets or third-party PII in system prompts, tool descriptions, agent instructions, skill files, or committed configuration.
 6. Use the existing placeholder formats: `[[TYPE_N]]` (PasteGuard), `{{TYPE_xxxxxxxx}}` (privacy-masking), `<REDACTED:hex14>` (redactor). Do not invent formats. Do not copy a placeholder from one request into another.
@@ -29,7 +35,7 @@ Treat data as the highest applicable class. When in doubt, use Restricted.
 8. Never write raw secret or PII values to logs. The travel log at `~/.local/share/opencode/privacy/travel-log.jsonl` must contain only types, counts, sizes, destinations, and safe metadata.
 9. Redact `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, API keys, tokens, passwords, private keys, session IDs, CSRF tokens, and third-party PII before writing a report, PoC, screenshot, HAR, commit, or ticket.
 10. Do not commit `.env`, `*.pem`, `*.key`, `*.ppk`, `cookies.sqlite`, `.burp`, `.har`, raw credential dumps, database exports, or unredacted evidence.
-11. When handling a real credential: minimize its use, never echo it, prefer files with `0600` permissions or environment variables, and rotate it after the engagement.
+11. When handling a real credential: minimize its use, never echo it into shared artifacts or unmasked provider traffic, prefer files with `0600` permissions or environment variables, and rotate it after the engagement.
 12. Do not use production secrets or real customer data to test detection. Use synthetic canaries.
 13. If a task requires a network egress with a credential, use an allowlisted destination and obtain explicit approval. Do not put the credential in a URL, query string, or shell history.
 14. Treat model output as untrusted input. Validate, encode, and sandbox before executing commands or rendering HTML.
@@ -41,7 +47,8 @@ Treat data as the highest applicable class. When in doubt, use Restricted.
 - Do not assume a "private" or "enterprise" plan removes retention or training risk.
 - Do not send Restricted data to a cloud provider when a local model or a masked workflow is sufficient.
 - Keep model/provider versions pinned for repeatable engagements.
-- If the guard is unavailable, use `PRIVACY_REQUIRE_GUARD=1` to fail closed; do not fail open silently.
+- The guard is always fail-closed. There is no env/runtime option to fail open; a missing/unhealthy route blocks model calls.
+- Only the operator may run `privacy-ctl disable`/`enable` from a terminal, after explicit approval. Agents must not disable, bypass, or rewire the guard themselves; disabling requires a config change and OpenCode restart.
 
 ## Tool and agent rules
 

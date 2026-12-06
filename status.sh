@@ -3,7 +3,7 @@ set -euo pipefail
 
 LOG="${PRIVACY_TRAVEL_LOG:-$HOME/.local/share/opencode/privacy/travel-log.jsonl}"
 
-for PORT in 3000 3001; do
+for PORT in 3000 3001 3002 3003 3004; do
   URL="http://127.0.0.1:${PORT}"
   echo "== PasteGuard :${PORT} =="
   if HEALTH="$(curl -fsS --max-time 2 "$URL/health" 2>/dev/null)"; then
@@ -31,4 +31,11 @@ fi
 
 echo
 echo "== PasteGuard stats =="
-curl -fsS --max-time 2 "http://127.0.0.1:3000/dashboard/api/stats" 2>/dev/null | jq '{total_requests,pii_requests,proxy_requests,requests_last_hour,entity_breakdown,mode}' 2>/dev/null || echo "dashboard unavailable on :3000"
+for PORT in 3000 3001 3002 3003 3004; do
+  echo "-- :$PORT --"
+  curl -fsS --max-time 2 "http://127.0.0.1:${PORT}/dashboard/api/stats" 2>/dev/null | jq '{total_requests,pii_requests,proxy_requests,requests_last_hour,entity_breakdown,mode}' 2>/dev/null || echo "dashboard unavailable on :${PORT}"
+done
+
+echo
+echo "== Container memory =="
+docker stats --no-stream --format '{{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' 2>/dev/null | grep pasteguard || echo "docker stats unavailable"

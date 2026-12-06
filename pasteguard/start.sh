@@ -13,9 +13,25 @@ case "$TARGET" in
     SERVICE="pasteguard-experimental"
     PORTS=(3001)
     ;;
+  opencode)
+    SERVICE="pasteguard-opencode"
+    PORTS=(3002)
+    ;;
+  openai)
+    SERVICE="pasteguard-openai"
+    PORTS=(3003)
+    ;;
+  openrouter)
+    SERVICE="pasteguard-openrouter"
+    PORTS=(3004)
+    ;;
   both)
     SERVICE=""
     PORTS=(3000 3001)
+    ;;
+  all)
+    SERVICE=""
+    PORTS=(3000 3001 3002 3003 3004)
     ;;
   stop)
     docker compose down
@@ -26,15 +42,26 @@ case "$TARGET" in
     exit 0
     ;;
   *)
-    echo "usage: $0 [deepseek|experimental|both|stop|status]" >&2
+    echo "usage: $0 [deepseek|experimental|opencode|openai|openrouter|both|all|stop|status]" >&2
     exit 2
     ;;
 esac
 
+if [ -f "$PWD/render-config.py" ]; then
+  python3 "$PWD/render-config.py" >/dev/null
+fi
+
 if [ -n "$SERVICE" ]; then
-  docker compose up -d "$SERVICE"
+  case "$TARGET" in
+    opencode|openai|openrouter)
+      mkdir -p -m 0770 "data/$TARGET"
+      ;;
+  esac
+  docker compose up -d --force-recreate "$SERVICE"
+elif [ "$TARGET" = "both" ]; then
+  docker compose up -d --force-recreate pasteguard-deepseek pasteguard-experimental
 else
-  docker compose up -d
+  docker compose up -d --force-recreate
 fi
 
 for PORT in "${PORTS[@]}"; do

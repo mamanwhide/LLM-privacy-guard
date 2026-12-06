@@ -8,3 +8,5 @@ pasteguard/data/
 .env.*
 !.env.example
 .DS_Store
+pasteguard/denylist.local.yaml
+pasteguard/config.*.runtime.yaml
