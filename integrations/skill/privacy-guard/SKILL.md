@@ -160,7 +160,7 @@ Detection is layered: deterministic regex + validators, semantic PII, and human 
 
 Masking is egress-only: PasteGuard masks the provider-bound request and restores the response. Local session history, tool results, the TUI, and operator-facing status output stay lossless; do not apply masking or redaction to them. Redaction is for artifacts that leave the machine (shared reports, tickets, commits, screenshots, HAR).
 
-Fast profile (default): `pii_detection.enabled: false` plus regex denylist masks secrets, domains, email, phone, public IP, and common card numbers. Semantic names/locations require `pii_detection.enabled: true`; GLiNER is CPU-bound and can time out on large contexts. Do not claim semantic PII protection when the fast profile is active.
+Fast profile (default): `pii_detection.enabled: false` uses secret detection and denylist patterns for email, phones, IPv4, and common card formats. The bundled supervisor runs a health-only detector stub so PasteGuard startup does not require GLiNER. Private domains require local denylist rules. Semantic names/locations require `pii_detection.enabled: true`; GLiNER is CPU-bound and can time out on large contexts. Do not claim semantic PII protection when the fast profile is active.
 
 Operator control: `privacy-ctl enable|disable|status|backup|restore` runs from a terminal, changes `opencode.jsonc`, and requires an OpenCode restart. Agents must not disable or bypass the guard without explicit user approval.
 
@@ -278,7 +278,7 @@ Path: `~/.local/share/opencode/privacy/travel-log.jsonl` (0600, rotated at 10 MB
 |---|---|---|
 | `guard.start` | Startup route health | provider, base, status, upstream, version |
 | `guard.route` | Provider rewrite | provider, baseURL, upstream |
-| `guard.route.skipped` | Route not usable | provider, reason |
+| `guard.route.skipped` | Empty route map | reason |
 | `model.dispatch` | Model request destination | provider, model, baseURL, guarded, route, action |
 | `context.outbound` | Outbound context summary | messages, roles, bytes, detection types/counts, placeholders, action |
 | `tool.before` | Tool risk | tool, detection types, egress hosts, sensitive-file categories |
@@ -293,7 +293,7 @@ Never log: raw prompts, raw tool output, cookies, tokens, credentials, PII, full
 
 - Dashboard: `http://127.0.0.1:3000/dashboard` and `:3001/dashboard`.
 - SQLite: `pasteguard/data/<route>/pasteguard.db`.
-- Stores request metadata and a masked preview (if `log_masked_content: true`); secret types only, never raw secret values.
+- Stores request metadata and a masked preview (if `log_masked_content: true`); previews can retain values outside the detection rules.
 - Retention: `retention_days` (default 30).
 
 ### OpenTelemetry mapping
@@ -345,18 +345,18 @@ Use this as a starting point, not a certification.
 
 Run these after installation and after any change:
 
-1. **Health:** both PasteGuard instances return `status: healthy` and `detector: up`.
+1. **Health:** all selected PasteGuard instances return `status: healthy`. `services:{}` is normal in the fast profile; `detector: up` is required only for semantic PII.
 2. **Upstream:** `/info` shows the expected provider base URL for each route.
-3. **Routing:** `opencode debug config` shows the PasteGuard baseURL for configured providers.
-4. **Mask canary:** `/api/mask` replaces a fake secret, email, phone, and person with placeholders.
-5. **End-to-end:** a new OpenCode session shows `model.dispatch` with `guarded:true` and `action:"delegated"`.
-6. **Dashboard:** the request appears with the expected secret/PII type and a masked preview; the raw canary is absent.
-7. **Restore:** a model response containing a placeholder is restored locally (test with a fake value and a cooperative prompt).
+3. **Routing:** `opencode debug config` shows the PasteGuard baseURL for configured providers; `model.dispatch` has `guarded:true`, `baseURLMatch:true`.
+4. **Mask canary:** send a synthetic request through a route and verify PasteGuard `masked_content` contains placeholders and no raw canary. `/api/mask` only if present in that PasteGuard version.
+5. **Proxy evidence:** match the OpenCode session and provider/model in the travel log, then locate the request nonce in that provider’s PasteGuard log (`status_code`, `latency_ms`). `model.dispatch` alone is not end-to-end proof.
+6. **Masking evidence:** `entities`/`secrets_types` and `masked_content` show the expected categories; raw canary absent.
+7. **Restore:** a model response containing a placeholder is restored locally (fake value + cooperative prompt).
 8. **False positives:** run a corpus of code, docs, UUIDs, hashes, versions, timestamps, private IPs, and public IPs; tune allowlists.
-9. **Fail-closed:** stop PasteGuard and confirm model calls are blocked. There is no env/option to disable the guard or fail open.
-10. **Egress:** with `PRIVACY_EGRESS=block`, attempt a network tool call containing a fake secret and confirm it is blocked.
+9. **Fail-closed:** stop PasteGuard and confirm `model.blocked` (`guard_unavailable`); unmapped/route mismatch also blocks.
+10. **Egress:** `PRIVACY_EGRESS=block` + fake secret in a network tool => `tool.blocked`; `off` skips network scan/log.
 11. **Rotation:** rotate a test credential and confirm old values no longer appear in logs/artifacts.
-12. **Performance:** measure PII scan latency on representative context sizes; compact or start a new session if needed.
+12. **Performance:** fast profile 50 KB ≈ <1 s scan; semantic PII requires small contexts or a faster/shared detector.
 
 Test data must be synthetic. Never use production secrets to test detection.
 
@@ -379,7 +379,7 @@ Do not delete evidence to "clean up" before the incident owner reviews it.
 
 | Symptom | Likely cause | Action |
 |---|---|---|
-| `guarded:false` / `unprotected` | PasteGuard down, degraded, or upstream mismatch | Start the correct route; check `/health` and `/info`; restart OpenCode |
+| `model.blocked` with `guard_unavailable` | PasteGuard down, degraded, or upstream mismatch | Start the correct route; check `/health` and `/info`; restart OpenCode |
 | `provider_not_routed` | Provider mapped but not rewritten by the `config` hook | Ensure the plugin is loaded and restart OpenCode |
 | `context.outbound` shows `unresolved` | Transform ran before provider state was known | Check the following `model.dispatch`; it is authoritative |
 | Placeholder appears in a tool call | Copied across requests or manual paste | Do not copy placeholders; rerun with the proxy active |

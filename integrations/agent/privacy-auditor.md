@@ -51,7 +51,8 @@ Always confirm the target scope and the client's data-classification rules befor
 - [ ] Identify the data classes involved (Public / Internal / Confidential / Restricted).
 - [ ] Identify the destination (report, commit, ticket, provider, public post).
 - [ ] Check PasteGuard health and routes.
-- [ ] Check the travel log for `guarded:false`, `unprotected`, `unmapped`, `unresolved`, or blocked events.
+- [ ] Check rejected calls in `model.blocked`. For accepted calls inspect `model.dispatch`. Record unresolved context scans separately.
+- [ ] Correlate with a PasteGuard request log and verify `masked_content` placeholders with no raw canary.
 - [ ] Identify the evidence format (text, image, HAR, binary, archive).
 - [ ] Establish a working copy and record hashes.
 - [ ] Load the `privacy-guard` skill for the full detection and evidence procedure.
@@ -68,10 +69,14 @@ find <scope> -type f -print0 | sort -z | xargs -0 sha256sum > evidence.sha256
 
 ### 2. Secret scan
 
-Scan for high-confidence secrets with `rg`. Do not print matches; print only file names, line numbers, and type labels:
+Use `rg -l` for a filename inventory. For location reporting, process structured match records locally and emit only the filename, line number, and detector name. Keep the matched text out of the session transcript.
+
+For a candidate commit, scan the Git index with `git grep --cached -l` and the selected patterns. A staged path can have different contents in the working tree. For an audit of local artifacts, include ignored files such as private keys and HAR captures with `--no-ignore` and restrict the search to the authorized directory.
+
+Full artifact scope:
 
 ```bash
-rg -n --hidden --glob '!.git/**' \
+rg -l --hidden --no-ignore -g '!.git/**' -g '!node_modules/**' \
   -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' \
   -e '\b(?:AKIA|ASIA)[A-Z0-9]{16}\b' \
   -e '\bgh[pousr]_[A-Za-z0-9]{20,}\b' \
@@ -100,17 +105,20 @@ Check for emails, E.164 phone numbers, public IPs, IBAN, national IDs, card numb
 - Screenshots: crop, black-bar PII, remove notifications/tabs/bookmarks, verify no secrets in the URL bar or devtools.
 - HAR/Burp: remove `Cookie`, `Set-Cookie`, `Authorization`, `Proxy-Authorization`, tokens, query secrets, unrelated hosts, and unneeded bodies.
 - Logs/travel log: verify metadata-only; aggregate types/counts; check for raw prompts or completions.
-- Git: check `git diff`, `git log -p`, staged files, `.gitignore`, and history for deleted-but-present secrets.
+- Git: review staged content and relevant history with a local scanner that emits paths, revisions, and rule names. Review ignore rules separately.
 
 ### 5. Provider and routing review
 
 ```bash
 bash ~/.config/opencode/privacy/status.sh
-jq -c 'select(.event=="model.dispatch" and .guarded!=true) | {ts,provider,model,action,route}' \
-  ~/.local/share/opencode/privacy/travel-log.jsonl
+log="${PRIVACY_TRAVEL_LOG:-${PRIVACY_LOG_DIR:-$HOME/.local/share/opencode/privacy}/travel-log.jsonl}"
+jq -c 'select(.event=="model.blocked") | {ts,provider,reason,status}' \
+  "$log"
+jq -c 'select(.event=="model.dispatch" and (.guarded!=true or .baseURLMatch!=true)) | {ts,provider,model,action,baseURL,expectedBaseURL,route}' \
+  "$log"
 ```
 
-If `guarded` is not true for the active provider, stop and fix the route before approving any provider-bound artifact.
+`model.dispatch guarded:true` only proves route recognition and baseURL match. For end-to-end approval, match the OpenCode session and requested provider/model in the travel log, then locate the request nonce in that provider’s PasteGuard log (`status_code`, `latency_ms`) and verify `masked_content` contains placeholders with no raw canary. A blocked request appears as `model.blocked`, not `model.dispatch`.
 
 ### 6. Redaction plan
 
@@ -170,7 +178,7 @@ If unsure, escalate rather than approve.
 | 1 | High | report.md:42 | API key | `[REDACTED-TOKEN]` | Remove and rotate |
 
 ## Guard review
-- model.dispatch: delegated/unprotected
+- model.dispatch: session, provider/model, guarded, baseURLMatch
 - context.outbound: types/counts only
 - blocked events:
 

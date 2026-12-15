@@ -12,7 +12,7 @@ Run the privacy status runbook and summarize the result for the local operator. 
    bash ~/.config/opencode/privacy/status.sh
    ```
 
-2. Confirm all five PasteGuard instances:
+2. Check the bundled routes selected for this deployment. Record deliberately stopped routes as inactive.
    - `:3000` healthy, upstream `https://api.deepseek.com`.
    - `:3001` healthy, upstream `https://api.experientiallabs.ai/v1`.
    - `:3002` healthy, upstream `https://opencode.ai/inference/openai/v1`.
@@ -40,34 +40,30 @@ Run the privacy status runbook and summarize the result for the local operator. 
 4. Review the last 20 travel-log events:
 
    ```bash
-   tail -n 20 ~/.local/share/opencode/privacy/travel-log.jsonl | jq -c .
+   LOG="${PRIVACY_TRAVEL_LOG:-${PRIVACY_LOG_DIR:-$HOME/.local/share/opencode/privacy}/travel-log.jsonl}"
+   tail -n 20 "$LOG" | jq -c .
    ```
 
-   Focus on `model.dispatch` and `context.outbound`.
+   Focus on `model.dispatch`, `model.blocked`, and `context.outbound`.
 
-   - `model.dispatch` is authoritative for the actual provider request:
-     - `guarded:true` + `action:"delegated"` = protected.
-     - `guarded:false` + `action:"unprotected"` = not protected; stop.
-     - `action:"unmapped"` = provider not in the route map. This is **blocked** (`model.blocked`, reason `provider_not_in_route_map`); there is no env/option to allow unmapped egress.
-   - `context.outbound` is a pre-dispatch summary:
-     - `action:"unresolved"` on the first request of a new session is a logging limitation; check the following `model.dispatch`.
-     - `guarded:false` / `unprotected` means the context was not guarded at that point.
-     - Route health is re-checked per dispatch; a later `model.dispatch` may differ from the earlier `context.outbound`.
-   - Note `context.outbound` can contain detection counts from the entire context; these are not unique secrets.
+   - `model.dispatch` `guarded:true` means the plugin recognized the provider, the route passed health/upstream validation, and the effective `baseURL` matched the guard route (`baseURLMatch:true`). It is **not** proof that PasteGuard received the request or masked anything.
+   - Verify proxy + masking separately: match the synthetic request nonce in the dispatched provider’s `/dashboard/api/logs` (`status_code`, `latency_ms`, `masked_content`, `entities`/`secrets_types`). `masked_content` must contain placeholders and no raw canary.
+   - Blocked requests appear as `model.blocked` (reasons: `provider_not_in_route_map`, `guard_unavailable`, `provider_not_routed`, `route_mismatch`), not as `model.dispatch`.
+   - `context.outbound` is a pre-dispatch summary; `action:"unresolved"` on the first request is a logging limitation. Counts can repeat and are not unique secrets.
 
 5. Check blocked actions:
 
    ```bash
-   LOG=~/.local/share/opencode/privacy/travel-log.jsonl
+   LOG="${PRIVACY_TRAVEL_LOG:-${PRIVACY_LOG_DIR:-$HOME/.local/share/opencode/privacy}/travel-log.jsonl}"
    jq -c 'select(.event=="tool.blocked" or .event=="context.blocked" or .event=="model.blocked") | {ts,event,provider,tool,reason,status}' "$LOG"
    ```
 
-   If empty, state "no blocked events". If non-empty, summarize the reason and required action. `provider_not_in_route_map` and `guard_unavailable` are fail-closed blocks, not leaks.
+   If empty, state "no blocked events". If non-empty, summarize the reason and required action. `provider_not_in_route_map`, `guard_unavailable`, `provider_not_routed`, and `route_mismatch` are fail-closed blocks, not leaks.
 
 6. Aggregate detection types from the last 24 hours:
 
    ```bash
-   LOG=~/.local/share/opencode/privacy/travel-log.jsonl
+   LOG="${PRIVACY_TRAVEL_LOG:-${PRIVACY_LOG_DIR:-$HOME/.local/share/opencode/privacy}/travel-log.jsonl}"
    SINCE=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
    jq -s --arg since "$SINCE" '
      [.[] | select(.ts >= $since) | .detections // {} | to_entries[]]
@@ -121,12 +117,17 @@ Use this structure:
 - openrouter: ...
 
 ## Recent dispatches
-- Last model.dispatch: delegated/unprotected/blocked
+- Last accepted model.dispatch: provider, model, session, and `baseURLMatch`
 - Last context.outbound: delegated/unprotected/unresolved
 - Note any unresolved logging artifacts separately from actual dispatch
 
+## Proxy and masking evidence
+- PasteGuard request log containing the same synthetic nonce: status_code, latency_ms
+- masked_content/entities/secrets_types: placeholders present, raw canary absent
+- Do not treat model.dispatch guarded:true as proxy/masking proof
+
 ## Blocked events
-- None / list with reason
+- None / list with reason (`provider_not_in_route_map`, `guard_unavailable`, `provider_not_routed`, `route_mismatch`)
 
 ## Detections (24h)
 | Type | Count |
@@ -148,19 +149,19 @@ Use this structure:
 - If PasteGuard is down:
   - Run `~/.config/opencode/privacy/pasteguard/start.sh all` (or the specific route).
   - Restart OpenCode after the guard is healthy.
-  - Until then, treat provider-bound data as unprotected.
+  - Inspect `model.blocked.reason` for attempts on the unavailable route.
 - If `model.blocked` reason is `provider_not_routed`:
   - The provider is mapped but was not rewritten by the plugin `config` hook. Ensure the plugin is enabled in `opencode.jsonc` and restart OpenCode.
 - If `model.blocked` reason is `provider_not_in_route_map`:
   - Add a route for that provider in `PRIVACY_GUARD_ROUTES` and a matching PasteGuard instance/config. There is no runtime bypass; the provider remains blocked until mapped.
+- If `model.blocked` reason is `route_mismatch`:
+  - The effective provider baseURL does not match the guard route. Restart OpenCode; if it persists, inspect `opencode debug config` and the plugin `config` hook.
 - If `model.blocked` reason is `guard_unavailable`:
   - The provider is mapped but its PasteGuard route is unhealthy. Start/repair PasteGuard; mapped providers stay fail-closed with no bypass. Do not retry unmasked.
 - If a provider returns 429/insufficient credits:
   - This is an upstream billing/quota issue, not a guard failure; report it separately.
 - If `context.outbound` is `unresolved` but `model.dispatch` is `delegated`:
   - Report it as a logging timing artifact, not a leak.
-- If `model.dispatch` is `unprotected`:
-  - Stop; do not summarize it as success. Identify the provider and route, fix, and restart.
 
 ## Safety
 

@@ -24,7 +24,8 @@ const LOG_FILE = ENV.PRIVACY_TRAVEL_LOG || join(LOG_DIR, "travel-log.jsonl");
 const LOG_MAX_BYTES = numberFrom(ENV.PRIVACY_TRAVEL_LOG_MAX_BYTES, 10 * 1024 * 1024);
 const SCAN_MAX_CHARS = numberFrom(ENV.PRIVACY_SCAN_MAX_CHARS, 2_000_000);
 const MAX_MATCHES_PER_KIND = numberFrom(ENV.PRIVACY_SCAN_MAX_MATCHES, 5_000);
-const EGRESS_MODE = (ENV.PRIVACY_EGRESS || "log").toLowerCase();
+const RAW_EGRESS_MODE = (ENV.PRIVACY_EGRESS || "log").toLowerCase();
+const EGRESS_MODE = ["log", "block", "off"].includes(RAW_EGRESS_MODE) ? RAW_EGRESS_MODE : "log";
 const STRICT = truthy(ENV.PRIVACY_STRICT);
 const PASTEGUARD_PATH = ENV.PASTEGUARD_PATH || "/openai/v1";
 const DISPATCH_HEALTH_TIMEOUT_MS = numberFrom(ENV.PRIVACY_DISPATCH_HEALTH_TIMEOUT_MS, 800);
@@ -549,7 +550,7 @@ async function inspectRoute(spec: RouteSpec, timeoutMs: number): Promise<RouteSt
   if (!health.ok) {
     return { ...spec, ok: false, status: health.status ? `http_${health.status}` : "unreachable" };
   }
-  const status = String(health.json?.status ?? "healthy");
+  const status = typeof health.json?.status === "string" ? health.json.status : "health_status_missing";
   if (status !== "healthy") return { ...spec, ok: false, status };
   if (!info.ok) return { ...spec, ok: false, status: "info_unavailable" };
   const upstreamHost = hostOf(info.json?.providers?.[spec.protocol]?.base_url);
@@ -648,7 +649,13 @@ const PrivacyGuard: Plugin = async ({ client }) => {
       const route = mapped ? await inspectRoute(mapped, DISPATCH_HEALTH_TIMEOUT_MS) : undefined;
       if (route) routeByProvider.set(providerID, route);
 
-      const routed = routedProviders.has(providerID);
+      const expectedBaseURL = route ? `${route.base}${route.path}`.replace(/\/+$/, "") : undefined;
+      const observedBaseURL = typeof provider?.options?.baseURL === "string"
+        ? provider.options.baseURL.replace(/\/+$/, "")
+        : undefined;
+      const baseURLMatches = Boolean(expectedBaseURL && observedBaseURL === expectedBaseURL);
+      const registered = routedProviders.has(providerID);
+      const routed = registered && baseURLMatches;
       const guarded = Boolean(route?.ok) && routed;
       const block = !route || !route.ok || !routed;
       sessionRoute.set(input.sessionID, { guarded, provider: providerID, status: route?.status });
@@ -658,7 +665,9 @@ const PrivacyGuard: Plugin = async ({ client }) => {
           ? "provider_not_in_route_map"
           : !route.ok
             ? "guard_unavailable"
-            : "provider_not_routed";
+            : !registered
+              ? "provider_not_routed"
+              : "route_mismatch";
         writeLog("model.blocked", {
           session: input.sessionID,
           provider: providerID,
@@ -669,13 +678,18 @@ const PrivacyGuard: Plugin = async ({ client }) => {
           protocol: route?.protocol,
           mapped: Boolean(route),
           routed,
+          baseURLMatch: baseURLMatches,
+          expectedBaseURL: redactUrl(expectedBaseURL),
+          observedBaseURL: redactUrl(observedBaseURL),
         });
         throw new Error(
           !route
             ? `privacy-guard: provider ${providerID || "(unknown)"} is not in PRIVACY_GUARD_ROUTES; refusing to send unmasked context. Add a route for this provider.`
             : !route.ok
               ? `privacy-guard: PasteGuard is required for ${providerID} but ${route.base} is ${route.status}`
-              : `privacy-guard: provider ${providerID} is mapped but was not routed in OpenCode config; refusing to send unmasked context.`,
+              : !registered
+                ? `privacy-guard: provider ${providerID} is mapped but was not routed in OpenCode config; refusing to send unmasked context.`
+                : `privacy-guard: provider ${providerID} baseURL does not match its guard route; refusing to send unmasked context.`,
         );
       }
 
@@ -685,7 +699,9 @@ const PrivacyGuard: Plugin = async ({ client }) => {
         provider: providerID || undefined,
         model: model?.id,
         source: provider?.source,
-        baseURL: redactUrl(provider?.options?.baseURL),
+        baseURL: redactUrl(observedBaseURL),
+        expectedBaseURL: redactUrl(expectedBaseURL),
+        baseURLMatch: baseURLMatches,
         guarded,
         routed,
         route: route
@@ -750,7 +766,7 @@ const PrivacyGuard: Plugin = async ({ client }) => {
       const argsText = safeJson((output as Record<string, any>)?.args);
       const { detections } = scanText(argsText);
       const placeholders = scanPlaceholders(argsText);
-      const network = detectNetwork(input.tool, argsText);
+      const network = EGRESS_MODE === "off" ? { network: false, hosts: [] as string[] } : detectNetwork(input.tool, argsText);
       const sensitiveFiles = detectSensitiveFiles(argsText);
       const hasSecret = Object.keys(detections).some((kind) => SECRET_KINDS.has(kind));
 
@@ -770,7 +786,7 @@ const PrivacyGuard: Plugin = async ({ client }) => {
       if (
         Object.keys(detections).length > 0 ||
         Object.keys(placeholders).length > 0 ||
-        network.network ||
+        (EGRESS_MODE !== "off" && network.network) ||
         sensitiveFiles.length > 0
       ) {
         writeLog("tool.before", {

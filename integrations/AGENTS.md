@@ -12,7 +12,7 @@ These rules apply to every session. They are mandatory unless the user explicitl
 
 Masking and guarding apply to the context window sent to the LLM provider. PasteGuard masks provider-bound requests and restores responses; the local session, TUI, tool results, and operator-facing status output are lossless. Do not redact the local view. Apply redaction rules only to artifacts that leave the machine (shared reports, tickets, commits, screenshots, HAR, public evidence).
 
-Default fast profile: secrets, domains, and structured PII (email/phone/IP/card) are masked via regex; semantic names/locations require `pii_detection.enabled: true` and are not masked in the fast profile. Do not enable semantic PII for large contexts without a faster detector; GLiNER can time out and make OpenCode unusable.
+The default fast profile masks detected secrets and configured email, phone, IPv4, and card patterns. Private domains require local denylist rules; semantic names/locations require `pii_detection.enabled: true` and are not masked in the fast profile. Do not enable semantic PII for large contexts without a faster detector; GLiNER can time out and make OpenCode unusable.
 
 ## Data classification
 
@@ -27,7 +27,7 @@ Treat data as the highest applicable class. When in doubt, use Restricted.
 
 1. Treat everything read from disk, shell output, HTTP history, logs, tickets, databases, browser storage, and user messages as potentially sensitive.
 2. Never send raw secrets, credentials, cookies, tokens, private keys, PHI, PCI data, or third-party PII to a model provider without masking. The `privacy-guard` plugin must route provider traffic through PasteGuard; do not bypass, disable, or "temporarily" unwind it without explicit user approval.
-3. Before sending context to a provider, verify the route: `model.dispatch` must show `guarded:true` and `action:"delegated"`. `unmapped` providers and unhealthy routes are blocked; there is no runtime env/option to bypass or disable the guard. If `model.dispatch` shows `unprotected` or `unresolved`, stop and fix the guard first.
+3. Verify the route using a synthetic session. Match the session ID and requested provider/model to a `model.dispatch` event with `guarded:true` and `baseURLMatch:true`. Confirm proxy receipt by locating the unique test marker in the dispatched provider's dashboard. Verify masking using placeholders and the absence of the original synthetic values in the same preview. A rejected dispatch produces `model.blocked` with a reason.
 4. Minimize context. Send only the data the task needs; masking is a safety net, not permission to send everything.
 5. Never place secrets or third-party PII in system prompts, tool descriptions, agent instructions, skill files, or committed configuration.
 6. Use the existing placeholder formats: `[[TYPE_N]]` (PasteGuard), `{{TYPE_xxxxxxxx}}` (privacy-masking), `<REDACTED:hex14>` (redactor). Do not invent formats. Do not copy a placeholder from one request into another.
@@ -70,7 +70,7 @@ Treat data as the highest applicable class. When in doubt, use Restricted.
 ## Logging and observability
 
 - The travel log is metadata-only. Do not log prompts, completions, tool output, cookies, tokens, PII, full URLs with query strings, or file contents.
-- PasteGuard request logs store a masked preview; secret types only, never raw secret values.
+- PasteGuard request logs can store a masked preview. The preview may include values outside the configured detection rules.
 - Restrict access to logs; use retention limits; rotate credentials after exposure.
 - Aggregate detection counts by type/time; do not treat repeated context scans as unique secrets.
 
@@ -90,8 +90,9 @@ If a secret or PII may have left the machine or reached an untrusted system:
 
 - [ ] PasteGuard `/health` is healthy and `/info` upstream matches the route.
 - [ ] `opencode debug config` points the active provider at PasteGuard.
-- [ ] `model.dispatch` shows `guarded:true` / `action:"delegated"`.
-- [ ] A masking canary (`/api/mask`) returns placeholders.
+- [ ] `model.dispatch` shows `guarded:true`, `action:"delegated"`, and `baseURLMatch:true`.
+- [ ] The same request appears in PasteGuard logs with `masked_content` placeholders and no raw canary.
+- [ ] The direct proxy canary passes on each selected route (`selftest.sh --providers LIST`).
 - [ ] Travel log has no raw values.
 - [ ] Evidence is redacted and reviewed by `privacy-auditor`.
 - [ ] Credentials used during the task are rotated.

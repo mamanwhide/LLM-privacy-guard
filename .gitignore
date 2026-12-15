@@ -10,3 +10,11 @@ pasteguard/data/
 .DS_Store
 pasteguard/denylist.local.yaml
 pasteguard/config.*.runtime.yaml
+*.pem
+*.key
+*.ppk
+cookies.sqlite
+*.burp
+*.har
+__pycache__/
+*.pyc

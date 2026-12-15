@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-LOG="${PRIVACY_TRAVEL_LOG:-$HOME/.local/share/opencode/privacy/travel-log.jsonl}"
+LOG="${PRIVACY_TRAVEL_LOG:-${PRIVACY_LOG_DIR:-$HOME/.local/share/opencode/privacy}/travel-log.jsonl}"
 
 for PORT in 3000 3001 3002 3003 3004; do
   URL="http://127.0.0.1:${PORT}"
@@ -24,7 +24,7 @@ opencode debug config 2>/dev/null | jq -r '.provider | to_entries[] | select(.va
 echo
 echo "== Travel log (last 20 events) =="
 if [ -f "$LOG" ]; then
-  tail -n 400 "$LOG" | jq -c 'select(.event=="guard.start" or .event=="guard.route" or .event=="guard.route.skipped" or .event=="model.dispatch" or .event=="context.outbound" or .event=="tool.before" or .event=="tool.after" or .event=="tool.blocked" or .event=="context.blocked" or .event=="model.blocked") | {ts,event,provider,model,guarded,action,status,route,routes,detections,placeholders,tool,sensitiveFiles,network,reason}' 2>/dev/null | tail -n 20
+  tail -n 400 "$LOG" | jq -c 'select(.event=="guard.start" or .event=="guard.route" or .event=="guard.route.skipped" or .event=="model.dispatch" or .event=="context.outbound" or .event=="tool.before" or .event=="tool.after" or .event=="tool.blocked" or .event=="context.blocked" or .event=="model.blocked") | {ts,event,provider,model,guarded,baseURLMatch,action,status,route,routes,detections,placeholders,tool,sensitiveFiles,network,reason}' 2>/dev/null | tail -n 20
 else
   echo "no travel log yet"
 fi

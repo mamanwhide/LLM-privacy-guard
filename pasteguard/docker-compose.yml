@@ -7,6 +7,7 @@ services:
     volumes:
       - ./config.deepseek.runtime.yaml:/pasteguard/config.yaml:ro
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/deepseek:/pasteguard/data
     environment:
       - ORT_DISABLE_TELEMETRY=1
@@ -22,6 +23,7 @@ services:
     volumes:
       - ./config.experimental.runtime.yaml:/pasteguard/config.yaml:ro
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/experimental:/pasteguard/data
     environment:
       - ORT_DISABLE_TELEMETRY=1
@@ -37,6 +39,7 @@ services:
     volumes:
       - ./config.opencode.runtime.yaml:/pasteguard/config.yaml:ro
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/opencode:/pasteguard/data
     environment:
       - ORT_DISABLE_TELEMETRY=1
@@ -52,6 +55,7 @@ services:
     volumes:
       - ./config.openai.runtime.yaml:/pasteguard/config.yaml:ro
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/openai:/pasteguard/data
     environment:
       - ORT_DISABLE_TELEMETRY=1
@@ -67,6 +71,7 @@ services:
     volumes:
       - ./config.openrouter.runtime.yaml:/pasteguard/config.yaml:ro
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/openrouter:/pasteguard/data
     environment:
       - ORT_DISABLE_TELEMETRY=1
