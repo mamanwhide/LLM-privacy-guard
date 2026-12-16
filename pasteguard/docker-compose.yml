@@ -7,6 +7,8 @@ services:
     volumes:
       - ./config.deepseek.runtime.yaml:/pasteguard/config.yaml:ro
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./dashboard/page.tsx:/pasteguard/src/views/dashboard/page.tsx:ro
+      - ./dashboard/dashboard.tsx:/pasteguard/src/routes/dashboard.tsx:ro
       - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/deepseek:/pasteguard/data
     environment:
@@ -23,6 +25,8 @@ services:
     volumes:
       - ./config.experimental.runtime.yaml:/pasteguard/config.yaml:ro
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./dashboard/page.tsx:/pasteguard/src/views/dashboard/page.tsx:ro
+      - ./dashboard/dashboard.tsx:/pasteguard/src/routes/dashboard.tsx:ro
       - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/experimental:/pasteguard/data
     environment:
@@ -39,6 +43,8 @@ services:
     volumes:
       - ./config.opencode.runtime.yaml:/pasteguard/config.yaml:ro
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./dashboard/page.tsx:/pasteguard/src/views/dashboard/page.tsx:ro
+      - ./dashboard/dashboard.tsx:/pasteguard/src/routes/dashboard.tsx:ro
       - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/opencode:/pasteguard/data
     environment:
@@ -55,6 +61,8 @@ services:
     volumes:
       - ./config.openai.runtime.yaml:/pasteguard/config.yaml:ro
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./dashboard/page.tsx:/pasteguard/src/views/dashboard/page.tsx:ro
+      - ./dashboard/dashboard.tsx:/pasteguard/src/routes/dashboard.tsx:ro
       - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/openai:/pasteguard/data
     environment:
@@ -71,6 +79,8 @@ services:
     volumes:
       - ./config.openrouter.runtime.yaml:/pasteguard/config.yaml:ro
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
+      - ./dashboard/page.tsx:/pasteguard/src/views/dashboard/page.tsx:ro
+      - ./dashboard/dashboard.tsx:/pasteguard/src/routes/dashboard.tsx:ro
       - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/openrouter:/pasteguard/data
     environment:

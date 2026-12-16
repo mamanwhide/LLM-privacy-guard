@@ -149,6 +149,32 @@ Route entries have the form `provider=proxyBase|expectedUpstreamHost|path|protoc
 
 The plugin writes metadata to a JSON Lines travel log with mode `0600` and rotates it to `.1`. It records destinations, session identifiers, counts, types, sizes, and decisions. Treat those fields as sensitive operational metadata. The local dashboard is available at `http://127.0.0.1:<port>/dashboard`. Each route's SQLite database is stored in `pasteguard/data/<provider>/pasteguard.db`. The bundled retention is 30 days. With `log_masked_content: true`, a preview can retain information outside the detection rules.
 
+### Dashboard UI
+
+The dashboard is PasteGuard 0.9.11's upstream page, extended for this repository without rebuilding the image. Compose bind-mounts two files over the image source for every route:
+
+- `pasteguard/dashboard/page.tsx` -> `/pasteguard/src/views/dashboard/page.tsx`
+- `pasteguard/dashboard/dashboard.tsx` -> `/pasteguard/src/routes/dashboard.tsx`
+
+The extension adds:
+
+- A **full-width responsive layout** with a sticky top bar, responsive KPI cards, adaptive panel grid, and a master-detail workspace. On narrow screens the detail view becomes a full-screen drawer with a **Back to requests** button.
+- **Window analysis** with `5m`, `15m`, `1h`, `6h`, `24h`, `7d`, and `All` (default) from the latest 1000 requests per instance. On mobile, the window controls and summary cards stay above the request workspace, while the detailed charts move below it.
+- **Masked requests** count and percentage, **masked placeholders in the stored preview**, **entity/secret type counts**, error count, average scan time, and average latency.
+- **Entity, secret, and placeholder breakdowns** for the selected window, plus a requests-versus-placeholders timeline.
+- **Per-request detail panel** (the latest request is selected automatically): request metadata (source, provider, model, status, latency, scan time, tokens, user agent), **masked message preview with highlighted placeholders**, placeholder occurrences with example placeholder tokens, detected entity types, detected secret types, error message, and a copy-preview button.
+- **Request list** rows show clear summary chips for detected entity/secret types, preview placeholder counts, and truncation state instead of a blank masked column. Includes search (`id`, `model`, `entity`, `secret`, `status`), a **Masked only** toggle, and selection highlighting.
+- A **masked message truncation notice** when the 20,000-character preview cutoff hides placeholders; detected types from the full masking pass remain visible.
+- A lightweight aggregation endpoint: `GET /dashboard/api/summary?window=<seconds>` (`0` = all). It reads up to 1000 rows and returns counts only.
+
+Interpretation limits:
+
+- Raw secret values are never stored or shown. The UI displays the stored masked preview, placeholder tokens, detected types, and counts only.
+- `masked_content` is truncated by PasteGuard at 20,000 characters per request. Placeholder counts parsed from a truncated preview are partial; the page marks truncated requests and reports how many previews were truncated. Entity counts in the window panel are per-request counts; secret counts are recorded secret-type match counts.
+- Window aggregates use the latest 1000 requests (the dashboard notes when the sample is capped). The request list shows the latest 100 requests.
+- Grouping is **per time window and per request**. PasteGuard's request log schema does not store an OpenCode session ID, so per-session grouping requires adding a session identifier to the proxy log schema.
+- Overrides are pinned to PasteGuard 0.9.11. If the upstream image is upgraded, re-check imports, routes, and the database schema in `dashboard.tsx` and `page.tsx`.
+
 | Event | Operator interpretation |
 |---|---|
 | `guard.start`, `guard.route`, `guard.route.skipped` | Startup probes, provider rewrites, or an empty route map. |

@@ -291,7 +291,7 @@ Never log: raw prompts, raw tool output, cookies, tokens, credentials, PII, full
 
 ### PasteGuard request log
 
-- Dashboard: `http://127.0.0.1:3000/dashboard` and `:3001/dashboard`.
+- Dashboard: `http://127.0.0.1:<port>/dashboard` for every bundled route. The responsive full-width UI provides window analysis and a per-request master-detail view with the masked message preview, masked items, detected entity/secret types, and request metadata.
 - SQLite: `pasteguard/data/<route>/pasteguard.db`.
 - Stores request metadata and a masked preview (if `log_masked_content: true`); previews can retain values outside the detection rules.
 - Retention: `retention_days` (default 30).
