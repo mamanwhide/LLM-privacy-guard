@@ -1,4 +1,4 @@
-import type { Plugin } from "@opencode-ai/plugin";
+import { Plugin } from "@opencode/plugin";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, renameSync, statSync } from "node:fs";
 import { Buffer } from "node:buffer";
 import { homedir } from "node:os";
@@ -28,7 +28,13 @@ const RAW_EGRESS_MODE = (ENV.PRIVACY_EGRESS || "log").toLowerCase();
 const EGRESS_MODE = ["log", "block", "off"].includes(RAW_EGRESS_MODE) ? RAW_EGRESS_MODE : "log";
 const STRICT = truthy(ENV.PRIVACY_STRICT);
 const PASTEGUARD_PATH = ENV.PASTEGUARD_PATH || "/openai/v1";
-const DISPATCH_HEALTH_TIMEOUT_MS = numberFrom(ENV.PRIVACY_DISPATCH_HEALTH_TIMEOUT_MS, 800);
+const DISPATCH_HEALTH_TIMEOUT_MS = numberFrom(ENV.PRIVACY_DISPATCH_HEALTH_TIMEOUT_MS, 3000);
+const DISPATCH_HEALTH_WAIT_MS = numberFrom(ENV.PRIVACY_DISPATCH_HEALTH_WAIT_MS, 15000);
+const DISPATCH_HEALTH_ATTEMPTS = Math.max(
+  1,
+  Math.min(60, Math.round(numberFrom(ENV.PRIVACY_DISPATCH_HEALTH_ATTEMPTS, 30))),
+);
+const DISPATCH_HEALTH_RETRY_DELAY_MS = numberFrom(ENV.PRIVACY_DISPATCH_HEALTH_RETRY_DELAY_MS, 500);
 const DEFAULT_ROUTES =
   "deepseek=http://127.0.0.1:3000|api.deepseek.com,experimental=http://127.0.0.1:3001|api.experientiallabs.ai,opencode=http://127.0.0.1:3002|opencode.ai,openai=http://127.0.0.1:3003|api.openai.com,openrouter=http://127.0.0.1:3004|openrouter.ai";
 
@@ -410,6 +416,25 @@ function* partTexts(part: unknown): Generator<string> {
     if (typeof value.state.output === "string" && value.state.output.length > 0) yield value.state.output;
     if (typeof value.state.error === "string" && value.state.error.length > 0) yield value.state.error;
   }
+  if (value.type === "tool-call") {
+    if (typeof value.input === "string" && value.input.length > 0) yield value.input;
+    else if (value.input !== undefined && value.input !== null) yield safeJson(value.input);
+  }
+  if (value.type === "tool-result" && value.result && typeof value.result === "object") {
+    const result = value.result as Record<string, any>;
+    if (typeof result.value === "string" && result.value.length > 0) yield result.value;
+    else if (Array.isArray(result.value)) {
+      for (const item of result.value) {
+        if (item && typeof item === "object" && typeof (item as Record<string, any>).text === "string") {
+          yield (item as Record<string, any>).text;
+        } else if (item !== undefined && item !== null) {
+          yield safeJson(item);
+        }
+      }
+    } else if (result.value !== undefined && result.value !== null) {
+      yield safeJson(result.value);
+    }
+  }
   if (typeof value.prompt === "string" && value.prompt.length > 0) yield value.prompt;
   if (Array.isArray(value.files)) {
     const files = value.files.filter((file: unknown) => typeof file === "string");
@@ -417,7 +442,7 @@ function* partTexts(part: unknown): Generator<string> {
   }
 }
 
-function scanMessages(messages: unknown[]): {
+function scanMessages(messages: unknown[], systemParts?: unknown[]): {
   roles: Counts;
   detections: Counts;
   placeholders: Counts;
@@ -432,24 +457,61 @@ function scanMessages(messages: unknown[]): {
   let texts = 0;
   let truncated = false;
 
+  const scanOne = (text: string): void => {
+    if (!text) return;
+    texts += 1;
+    bytes += Buffer.byteLength(text, "utf8");
+    const scanned = scanText(text);
+    mergeCounts(detections, scanned.detections);
+    if (scanned.truncated) truncated = true;
+    mergeCounts(placeholders, scanPlaceholders(text));
+  };
+
   for (const message of messages) {
     const value = message as Record<string, any>;
     const role = String(value?.info?.role ?? value?.role ?? "unknown");
     roles[role] = (roles[role] || 0) + 1;
-    const parts = Array.isArray(value?.parts) ? value.parts : [];
+    if (typeof value?.content === "string") scanOne(value.content);
+    const parts = Array.isArray(value?.parts) ? value.parts : Array.isArray(value?.content) ? value.content : [];
     for (const part of parts) {
-      for (const text of partTexts(part)) {
-        texts += 1;
-        bytes += Buffer.byteLength(text, "utf8");
-        const scanned = scanText(text);
-        mergeCounts(detections, scanned.detections);
-        if (scanned.truncated) truncated = true;
-        mergeCounts(placeholders, scanPlaceholders(text));
-      }
+      for (const text of partTexts(part)) scanOne(text);
+    }
+  }
+  if (Array.isArray(systemParts)) {
+    for (const part of systemParts) {
+      for (const text of partTexts(part)) scanOne(text);
     }
   }
 
   return { roles, detections, placeholders, bytes, texts, truncated };
+}
+
+function collectToolText(value: unknown, chunks: string[], depth = 0): void {
+  if (depth > 4 || value === undefined || value === null) return;
+  if (typeof value === "string") {
+    if (value.length > 0) chunks.push(value);
+    return;
+  }
+  if (typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const item of value) collectToolText(item, chunks, depth + 1);
+    return;
+  }
+  const record = value as Record<string, any>;
+  for (const key of ["text", "content", "output", "stdout", "stderr", "value", "message", "result"]) {
+    if (key in record) collectToolText(record[key], chunks, depth + 1);
+  }
+}
+
+function toolResultText(result: unknown): string {
+  const chunks: string[] = [];
+  collectToolText(result, chunks);
+  if (chunks.length === 0 && result !== undefined && result !== null) {
+    try {
+      chunks.push(JSON.stringify(result));
+    } catch {}
+  }
+  return chunks.join("\n");
 }
 
 function sessionFromMessages(messages: unknown[]): string | undefined {
@@ -569,96 +631,171 @@ async function inspectRoute(spec: RouteSpec, timeoutMs: number): Promise<RouteSt
   };
 }
 
-const PrivacyGuard: Plugin = async ({ client }) => {
-  ensureLogDir();
-  const startupTimeout = numberFrom(ENV.PASTEGUARD_HEALTH_TIMEOUT_MS, 1500);
-  const routes = await Promise.all(ROUTE_SPECS.map((route) => inspectRoute(route, startupTimeout)));
-  const routeByProvider = new Map(routes.map((route) => [route.provider, route]));
-  const anyGuard = routes.some((route) => route.ok);
-  const sessionRoute = new Map<string, { guarded: boolean; provider?: string; status?: string }>();
-  const routedProviders = new Set<string>();
+function isTransientHealthFailure(status: string): boolean {
+  return (
+    status === "unreachable" ||
+    status === "info_unavailable" ||
+    status === "health_status_missing" ||
+    status.startsWith("http_5")
+  );
+}
 
-  writeLog("guard.start", {
-    guarded: anyGuard,
-    routes: routes.map((route) => ({
-      provider: route.provider,
-      base: route.base,
-      path: route.path,
-      protocol: route.protocol,
-      ok: route.ok,
-      status: route.status,
-      expectedHost: route.expectedHost,
-      upstream: route.upstream,
-      version: route.version,
-    })),
-    unmappedPolicy: "block",
-    dispatchHealthTimeoutMs: DISPATCH_HEALTH_TIMEOUT_MS,
-    strict: STRICT,
-    egress: EGRESS_MODE,
-  });
+async function inspectRouteWithRetry(
+  spec: RouteSpec,
+  timeoutMs: number,
+  attempts: number,
+  retryDelayMs: number,
+  waitMs: number,
+): Promise<RouteState> {
+  const deadline = Date.now() + waitMs;
+  let last: RouteState | undefined;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    const remaining = deadline - Date.now();
+    if (attempt > 1 && remaining <= 0) break;
+    const perAttemptTimeout = Math.max(1, Math.min(timeoutMs, remaining > 0 ? remaining : timeoutMs));
+    last = await inspectRoute(spec, perAttemptTimeout);
+    if (last.ok) return last;
+    if (!isTransientHealthFailure(last.status)) return last;
+    if (attempt >= attempts) break;
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    await new Promise<void>((resolve) => setTimeout(resolve, Math.min(retryDelayMs, left)));
+  }
+  return last as RouteState;
+}
 
-  const healthy = routes
-    .filter((route) => route.ok)
-    .map((route) => `${route.provider}@${route.base}`);
-
-  try {
-    await client.app.log({
-      body: {
-        service: "privacy-guard",
-        level: anyGuard ? "info" : "warn",
-        message: anyGuard
-          ? `PasteGuard active for: ${healthy.join(", ")}`
-          : "PasteGuard unavailable for all configured providers; mapped routes are fail-closed",
-        extra: { routes: routes.map(({ provider, ok, status }) => ({ provider, ok, status })) },
-      },
-    });
-  } catch {}
-
+function routeLogData(route: RouteState | undefined): Record<string, unknown> | undefined {
+  if (!route) return undefined;
   return {
-    config: async (cfg) => {
-      const providers = ((cfg as Record<string, any>).provider ??= {}) as Record<string, any>;
-      const routed: string[] = [];
-      for (const route of routes) {
-        const existing = Boolean(providers[route.provider]);
-        const provider = (providers[route.provider] ??= {}) as Record<string, any>;
-        provider.options = provider.options || {};
-        provider.options.baseURL = `${route.base}${route.path}`;
-        routedProviders.add(route.provider);
-        routed.push(route.provider);
-        writeLog("guard.route", {
-          provider: route.provider,
-          baseURL: `${route.base}${route.path}`,
-          path: route.path,
-          protocol: route.protocol,
-          upstream: route.upstream,
-          ok: route.ok,
-          status: route.status,
-          createdProvider: !existing,
-        });
-      }
-      if (routed.length === 0) {
-        writeLog("guard.route.skipped", { reason: "no_mapped_providers" });
-      }
-    },
+    ok: route.ok,
+    status: route.status,
+    base: route.base,
+    path: route.path,
+    protocol: route.protocol,
+    upstream: route.upstream,
+  };
+}
 
-    "chat.params": async (input) => {
-      const provider = input.provider as Record<string, any>;
-      const model = input.model as Record<string, any>;
-      const providerID = String(model?.providerID ?? provider?.info?.id ?? "");
+function providerIdOf(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+export default Plugin.define({
+  id: "privacy-guard",
+  async setup(ctx) {
+    ensureLogDir();
+    const startupTimeout = numberFrom(ENV.PASTEGUARD_HEALTH_TIMEOUT_MS, 1500);
+    const routes = await Promise.all(ROUTE_SPECS.map((route) => inspectRoute(route, startupTimeout)));
+    const routeByProvider = new Map(routes.map((route) => [route.provider, route]));
+    const anyGuard = routes.some((route) => route.ok);
+    const sessionRoute = new Map<string, { guarded: boolean; provider?: string; status?: string }>();
+    const routedProviders = new Set<string>();
+
+    writeLog("guard.start", {
+      runtime: "opencode-v2",
+      guarded: anyGuard,
+      routes: routes.map((route) => ({
+        provider: route.provider,
+        base: route.base,
+        path: route.path,
+        protocol: route.protocol,
+        ok: route.ok,
+        status: route.status,
+        expectedHost: route.expectedHost,
+        upstream: route.upstream,
+        version: route.version,
+      })),
+      unmappedPolicy: "block",
+      dispatchHealthTimeoutMs: DISPATCH_HEALTH_TIMEOUT_MS,
+      dispatchHealthWaitMs: DISPATCH_HEALTH_WAIT_MS,
+      dispatchHealthAttempts: DISPATCH_HEALTH_ATTEMPTS,
+      dispatchHealthRetryDelayMs: DISPATCH_HEALTH_RETRY_DELAY_MS,
+      strict: STRICT,
+      egress: EGRESS_MODE,
+    });
+
+    try {
+      await ctx.provider.transform((editor: any) => {
+        for (const route of routes) {
+          const record = editor.get(route.provider);
+          if (!record) {
+            writeLog("guard.route.skipped", {
+              provider: route.provider,
+              reason: "provider_not_in_config",
+              ok: route.ok,
+              status: route.status,
+            });
+            continue;
+          }
+          editor.update(route.provider, (provider: any) => {
+            provider.settings = {
+              ...(provider.settings ?? {}),
+              baseURL: `${route.base}${route.path}`,
+            };
+          });
+          routedProviders.add(route.provider);
+          writeLog("guard.route", {
+            provider: route.provider,
+            baseURL: `${route.base}${route.path}`,
+            path: route.path,
+            protocol: route.protocol,
+            upstream: route.upstream,
+            ok: route.ok,
+            status: route.status,
+            createdProvider: false,
+            runtime: "opencode-v2",
+          });
+        }
+      });
+      try {
+        await (ctx.provider as any).reload?.();
+      } catch {}
+    } catch (error) {
+      writeLog("guard.route.error", { error: String(error) });
+    }
+
+    await ctx.session.hook("model.request", (event: any) => {
+      const providerID = providerIdOf(event.model?.providerID);
+      const route = routeByProvider.get(providerID);
+      if (!route) return;
+      routedProviders.add(providerID);
+      event.baseURL = `${route.base}${route.path}`.replace(/\/+$/, "");
+    });
+
+    await ctx.session.hook("http.request", async (event: any) => {
+      const providerID = providerIdOf(event.model?.providerID);
       const mapped = routeByProvider.get(providerID);
-      const route = mapped ? await inspectRoute(mapped, DISPATCH_HEALTH_TIMEOUT_MS) : undefined;
+      const route = mapped
+        ? await inspectRouteWithRetry(
+            mapped,
+            DISPATCH_HEALTH_TIMEOUT_MS,
+            DISPATCH_HEALTH_ATTEMPTS,
+            DISPATCH_HEALTH_RETRY_DELAY_MS,
+            DISPATCH_HEALTH_WAIT_MS,
+          )
+        : undefined;
       if (route) routeByProvider.set(providerID, route);
 
-      const expectedBaseURL = route ? `${route.base}${route.path}`.replace(/\/+$/, "") : undefined;
-      const observedBaseURL = typeof provider?.options?.baseURL === "string"
-        ? provider.options.baseURL.replace(/\/+$/, "")
+      const expectedBaseURL = route
+        ? `${route.base}${route.path}`.replace(/\/+$/, "")
         : undefined;
-      const baseURLMatches = Boolean(expectedBaseURL && observedBaseURL === expectedBaseURL);
+      const requestURL = typeof event.request?.url === "string" ? event.request.url : "";
+      const normalizedRequestURL = requestURL.replace(/\/+$/, "");
+      const baseURLMatch = Boolean(
+        expectedBaseURL &&
+          (normalizedRequestURL === expectedBaseURL ||
+            normalizedRequestURL.startsWith(`${expectedBaseURL}/`)),
+      );
       const registered = routedProviders.has(providerID);
-      const routed = registered && baseURLMatches;
+      const routed = registered && baseURLMatch;
       const guarded = Boolean(route?.ok) && routed;
       const block = !route || !route.ok || !routed;
-      sessionRoute.set(input.sessionID, { guarded, provider: providerID, status: route?.status });
+      const session = String(event.sessionID ?? "");
+      const agent = String(event.agent ?? "");
+      const kind = String(event.kind ?? "");
+      const observedBaseURL = baseURLMatch ? expectedBaseURL : redactUrl(requestURL);
+
+      sessionRoute.set(session, { guarded, provider: providerID, status: route?.status });
 
       if (block) {
         const reason = !route
@@ -669,8 +806,11 @@ const PrivacyGuard: Plugin = async ({ client }) => {
               ? "provider_not_routed"
               : "route_mismatch";
         writeLog("model.blocked", {
-          session: input.sessionID,
+          session,
+          agent,
           provider: providerID,
+          model: event.model?.id,
+          kind,
           reason,
           status: route?.status,
           base: route?.base,
@@ -678,9 +818,9 @@ const PrivacyGuard: Plugin = async ({ client }) => {
           protocol: route?.protocol,
           mapped: Boolean(route),
           routed,
-          baseURLMatch: baseURLMatches,
+          baseURLMatch,
           expectedBaseURL: redactUrl(expectedBaseURL),
-          observedBaseURL: redactUrl(observedBaseURL),
+          observedBaseURL: redactUrl(requestURL),
         });
         throw new Error(
           !route
@@ -694,41 +834,32 @@ const PrivacyGuard: Plugin = async ({ client }) => {
       }
 
       writeLog("model.dispatch", {
-        session: input.sessionID,
-        agent: input.agent,
+        session,
+        agent,
         provider: providerID || undefined,
-        model: model?.id,
-        source: provider?.source,
+        model: event.model?.id,
+        kind,
         baseURL: redactUrl(observedBaseURL),
+        requestURL: redactUrl(requestURL),
         expectedBaseURL: redactUrl(expectedBaseURL),
-        baseURLMatch: baseURLMatches,
+        baseURLMatch,
         guarded,
         routed,
-        route: route
-          ? {
-              ok: route.ok,
-              status: route.status,
-              base: route.base,
-              path: route.path,
-              protocol: route.protocol,
-              upstream: route.upstream,
-            }
-          : undefined,
-        action: guarded ? "delegated" : route ? "unprotected" : "unmapped",
+        route: routeLogData(route),
+        action: "delegated",
       });
-    },
+    });
 
-    "experimental.chat.messages.transform": async (_input, output) => {
-      const messages = (output as Record<string, any>)?.messages;
-      if (!Array.isArray(messages) || messages.length === 0) return;
-
-      const session = sessionFromMessages(messages);
-      const state = session ? sessionRoute.get(session) : undefined;
-      const providerID = state?.provider ?? providerFromMessages(messages);
-      const route = providerID ? routeByProvider.get(providerID) : undefined;
-      const guarded = state ? state.guarded : route ? route.ok : undefined;
-      const summary = scanMessages(messages);
+    await ctx.session.hook("context", async (event: any) => {
+      const providerID = providerIdOf(event.model?.providerID);
+      const route = routeByProvider.get(providerID);
+      const registered = routedProviders.has(providerID);
+      const guarded = route ? Boolean(route.ok) && registered : undefined;
+      const messages = Array.isArray(event.messages) ? event.messages : [];
+      const system = Array.isArray(event.system) ? event.system : [];
+      const summary = scanMessages(messages, system);
       const secretKinds = Object.keys(summary.detections).filter((kind) => SECRET_KINDS.has(kind));
+      const session = String(event.sessionID ?? providerIdOf(event.sessionID));
 
       if (STRICT && guarded !== true && secretKinds.length > 0) {
         writeLog("context.blocked", {
@@ -746,9 +877,11 @@ const PrivacyGuard: Plugin = async ({ client }) => {
       writeLog("context.outbound", {
         session,
         provider: providerID,
+        agent: String(event.agent ?? ""),
         messages: messages.length,
         roles: summary.roles,
         bytes: summary.bytes,
+        texts: summary.texts,
         detections: summary.detections,
         placeholders: summary.placeholders,
         guarded: guarded ?? null,
@@ -760,20 +893,25 @@ const PrivacyGuard: Plugin = async ({ client }) => {
               : "unresolved",
         truncated: summary.truncated || undefined,
       });
-    },
+    });
 
-    "tool.execute.before": async (input, output) => {
-      const argsText = safeJson((output as Record<string, any>)?.args);
+    await ctx.tool.hook("execute.before", (event: any) => {
+      const argsText = safeJson(event.input);
       const { detections } = scanText(argsText);
       const placeholders = scanPlaceholders(argsText);
-      const network = EGRESS_MODE === "off" ? { network: false, hosts: [] as string[] } : detectNetwork(input.tool, argsText);
+      const tool = String(event.tool ?? "");
+      const session = String(event.sessionID ?? "");
+      const network =
+        EGRESS_MODE === "off"
+          ? { network: false, hosts: [] as string[] }
+          : detectNetwork(tool, argsText);
       const sensitiveFiles = detectSensitiveFiles(argsText);
       const hasSecret = Object.keys(detections).some((kind) => SECRET_KINDS.has(kind));
 
       if (EGRESS_MODE === "block" && network.network && hasSecret) {
         writeLog("tool.blocked", {
-          session: input.sessionID,
-          tool: input.tool,
+          session,
+          tool,
           hosts: network.hosts,
           detections,
           reason: "secret_in_network_command",
@@ -790,8 +928,8 @@ const PrivacyGuard: Plugin = async ({ client }) => {
         sensitiveFiles.length > 0
       ) {
         writeLog("tool.before", {
-          session: input.sessionID,
-          tool: input.tool,
+          session,
+          tool,
           bytes: Buffer.byteLength(argsText, "utf8"),
           detections,
           placeholders,
@@ -800,22 +938,25 @@ const PrivacyGuard: Plugin = async ({ client }) => {
           action: "observe",
         });
       }
-    },
+    });
 
-    "tool.execute.after": async (input, output) => {
-      const value = (output as Record<string, any>)?.output;
-      const text = typeof value === "string" ? value : safeJson(value);
+    await ctx.tool.hook("execute.after", (event: any) => {
+      const text =
+        event.status === "completed"
+          ? toolResultText(event.result)
+          : String(event.error?.message ?? toolResultText(event.error));
       if (!text) return;
 
       const { detections, truncated } = scanText(text);
       if (Object.keys(detections).length === 0) return;
 
-      const state = sessionRoute.get(input.sessionID);
+      const session = String(event.sessionID ?? "");
+      const state = sessionRoute.get(session);
       const guarded = Boolean(state?.guarded);
 
       writeLog("tool.after", {
-        session: input.sessionID,
-        tool: input.tool,
+        session,
+        tool: String(event.tool ?? ""),
         provider: state?.provider,
         bytes: Buffer.byteLength(text, "utf8"),
         detections,
@@ -823,8 +964,6 @@ const PrivacyGuard: Plugin = async ({ client }) => {
         action: guarded ? "delegated" : state ? "unprotected" : "unmapped",
         truncated: truncated || undefined,
       });
-    },
-  };
-};
-
-export default PrivacyGuard;
+    });
+  },
+});

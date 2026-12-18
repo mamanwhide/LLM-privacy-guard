@@ -9,6 +9,14 @@ services:
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
       - ./dashboard/page.tsx:/pasteguard/src/views/dashboard/page.tsx:ro
       - ./dashboard/dashboard.tsx:/pasteguard/src/routes/dashboard.tsx:ro
+      - ./dashboard/log-content.ts:/pasteguard/src/logging/log-content.ts:ro
+      - ./dashboard/compare-store.ts:/pasteguard/src/compare-store.ts:ro
+      - ./dashboard/openai.ts:/pasteguard/src/routes/openai.ts:ro
+      - ./dashboard/openai-responses.ts:/pasteguard/src/routes/openai-responses.ts:ro
+      - ./dashboard/anthropic.ts:/pasteguard/src/routes/anthropic.ts:ro
+      - ./dashboard/codex.ts:/pasteguard/src/routes/codex.ts:ro
+      - ./dashboard/extractors/openai.ts:/pasteguard/src/masking/extractors/openai.ts:ro
+      - ./dashboard/extractors/anthropic.ts:/pasteguard/src/masking/extractors/anthropic.ts:ro
       - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/deepseek:/pasteguard/data
     environment:
@@ -27,6 +35,14 @@ services:
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
       - ./dashboard/page.tsx:/pasteguard/src/views/dashboard/page.tsx:ro
       - ./dashboard/dashboard.tsx:/pasteguard/src/routes/dashboard.tsx:ro
+      - ./dashboard/log-content.ts:/pasteguard/src/logging/log-content.ts:ro
+      - ./dashboard/compare-store.ts:/pasteguard/src/compare-store.ts:ro
+      - ./dashboard/openai.ts:/pasteguard/src/routes/openai.ts:ro
+      - ./dashboard/openai-responses.ts:/pasteguard/src/routes/openai-responses.ts:ro
+      - ./dashboard/anthropic.ts:/pasteguard/src/routes/anthropic.ts:ro
+      - ./dashboard/codex.ts:/pasteguard/src/routes/codex.ts:ro
+      - ./dashboard/extractors/openai.ts:/pasteguard/src/masking/extractors/openai.ts:ro
+      - ./dashboard/extractors/anthropic.ts:/pasteguard/src/masking/extractors/anthropic.ts:ro
       - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/experimental:/pasteguard/data
     environment:
@@ -45,6 +61,14 @@ services:
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
       - ./dashboard/page.tsx:/pasteguard/src/views/dashboard/page.tsx:ro
       - ./dashboard/dashboard.tsx:/pasteguard/src/routes/dashboard.tsx:ro
+      - ./dashboard/log-content.ts:/pasteguard/src/logging/log-content.ts:ro
+      - ./dashboard/compare-store.ts:/pasteguard/src/compare-store.ts:ro
+      - ./dashboard/openai.ts:/pasteguard/src/routes/openai.ts:ro
+      - ./dashboard/openai-responses.ts:/pasteguard/src/routes/openai-responses.ts:ro
+      - ./dashboard/anthropic.ts:/pasteguard/src/routes/anthropic.ts:ro
+      - ./dashboard/codex.ts:/pasteguard/src/routes/codex.ts:ro
+      - ./dashboard/extractors/openai.ts:/pasteguard/src/masking/extractors/openai.ts:ro
+      - ./dashboard/extractors/anthropic.ts:/pasteguard/src/masking/extractors/anthropic.ts:ro
       - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/opencode:/pasteguard/data
     environment:
@@ -63,6 +87,14 @@ services:
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
       - ./dashboard/page.tsx:/pasteguard/src/views/dashboard/page.tsx:ro
       - ./dashboard/dashboard.tsx:/pasteguard/src/routes/dashboard.tsx:ro
+      - ./dashboard/log-content.ts:/pasteguard/src/logging/log-content.ts:ro
+      - ./dashboard/compare-store.ts:/pasteguard/src/compare-store.ts:ro
+      - ./dashboard/openai.ts:/pasteguard/src/routes/openai.ts:ro
+      - ./dashboard/openai-responses.ts:/pasteguard/src/routes/openai-responses.ts:ro
+      - ./dashboard/anthropic.ts:/pasteguard/src/routes/anthropic.ts:ro
+      - ./dashboard/codex.ts:/pasteguard/src/routes/codex.ts:ro
+      - ./dashboard/extractors/openai.ts:/pasteguard/src/masking/extractors/openai.ts:ro
+      - ./dashboard/extractors/anthropic.ts:/pasteguard/src/masking/extractors/anthropic.ts:ro
       - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/openai:/pasteguard/data
     environment:
@@ -81,6 +113,14 @@ services:
       - ./supervisord.nodetector.conf:/etc/supervisord.conf:ro
       - ./dashboard/page.tsx:/pasteguard/src/views/dashboard/page.tsx:ro
       - ./dashboard/dashboard.tsx:/pasteguard/src/routes/dashboard.tsx:ro
+      - ./dashboard/log-content.ts:/pasteguard/src/logging/log-content.ts:ro
+      - ./dashboard/compare-store.ts:/pasteguard/src/compare-store.ts:ro
+      - ./dashboard/openai.ts:/pasteguard/src/routes/openai.ts:ro
+      - ./dashboard/openai-responses.ts:/pasteguard/src/routes/openai-responses.ts:ro
+      - ./dashboard/anthropic.ts:/pasteguard/src/routes/anthropic.ts:ro
+      - ./dashboard/codex.ts:/pasteguard/src/routes/codex.ts:ro
+      - ./dashboard/extractors/openai.ts:/pasteguard/src/masking/extractors/openai.ts:ro
+      - ./dashboard/extractors/anthropic.ts:/pasteguard/src/masking/extractors/anthropic.ts:ro
       - ./detector_stub.py:/etc/pasteguard-detector-stub.py:ro
       - ./data/openrouter:/pasteguard/data
     environment:

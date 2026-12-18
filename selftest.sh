@@ -65,8 +65,13 @@ if ! STATE="$("$INSTALL_DIR/privacy-ctl" status --dry-run 2>/dev/null | sed -n '
 fi
 [ "$STATE" = "enabled" ] || bad "plugin state is ${STATE:-unknown} (privacy-ctl enable + restart required)"
 
-if ! opencode debug config 2>/dev/null | jq -r '.provider | to_entries[] | select(.value.options.baseURL != null) | "\(.key)\t\(.value.options.baseURL)"' >"$TMP/routes"; then
-  bad "unable to read OpenCode routes"
+if ! timeout 20 opencode plugin list 2>/dev/null | grep -q '^privacy-guard[[:space:]]'; then
+  bad "privacy-guard is not listed by opencode plugin list (v2 directory plugin required)"
+fi
+if [ ! -f "$LOG" ]; then
+  bad "travel log not found: $LOG"
+elif ! jq -r 'select(.event == "guard.route") | [.provider, .baseURL] | @tsv' "$LOG" 2>/dev/null | sort -u >"$TMP/routes"; then
+  bad "unable to read guard routes from $LOG"
 fi
 for provider in "${provider_list[@]}"; do
   port="${PORTS[$provider]:-}"
@@ -75,7 +80,7 @@ for provider in "${provider_list[@]}"; do
   if awk -v p="$provider" -v u="$expected" '$1==p && $2==u {found=1} END {exit found ? 0 : 1}' "$TMP/routes"; then
     ROUTE_OK[$provider]=1
   else
-    bad "route mismatch for $provider (expected $expected)"
+    bad "route mismatch for $provider (expected $expected in guard.route travel-log events)"
   fi
 done
 

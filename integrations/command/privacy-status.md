@@ -21,21 +21,15 @@ Run the privacy status runbook and summarize the result for the local operator. 
    - `services:{}` is normal in the fast profile (`pii_detection.enabled: false`); `detector: up` is required only when semantic PII is enabled.
    - If unhealthy, report which route and check `docker compose logs pasteguard-*`.
 
-3. Confirm OpenCode routing:
+3. Confirm OpenCode V2 plugin registration and routing:
 
    ```bash
-   opencode debug config | jq -r '.provider | to_entries[] | select(.value.options.baseURL != null) | "\(.key)\t\(.value.options.baseURL)"'
+   opencode plugin list
+   LOG="${PRIVACY_TRAVEL_LOG:-${PRIVACY_LOG_DIR:-$HOME/.local/share/opencode/privacy}/travel-log.jsonl}"
+   tail -n 200 "$LOG" | jq -c 'select(.event=="model.dispatch") | {ts,provider,model,kind,baseURL,expectedBaseURL,baseURLMatch,guarded,routed,action}' | tail -n 5
    ```
 
-   Expected:
-
-   ```text
-   deepseek     http://127.0.0.1:3000/openai/v1
-   experimental http://127.0.0.1:3001/openai/v1
-   opencode     http://127.0.0.1:3002/openai/v1
-   openai       http://127.0.0.1:3003/openai/v1
-   openrouter   http://127.0.0.1:3004/openai/v1
-   ```
+   Expected: `privacy-guard` is listed as a local plugin from the plugin directory; the latest `model.dispatch` has `baseURL` pointing at the route's PasteGuard URL, `baseURLMatch:true`, `guarded:true`, and `action:"delegated"`. If `opencode plugin list` does not list it, the V2 loader skipped the plugin (for example a `.ts` file path or legacy `plugin` key).
 
 4. Review the last 20 travel-log events:
 
@@ -151,11 +145,11 @@ Use this structure:
   - Restart OpenCode after the guard is healthy.
   - Inspect `model.blocked.reason` for attempts on the unavailable route.
 - If `model.blocked` reason is `provider_not_routed`:
-  - The provider is mapped but was not rewritten by the plugin `config` hook. Ensure the plugin is enabled in `opencode.jsonc` and restart OpenCode.
+  - The provider is mapped but the plugin's `model.request` hook did not rewrite the request URL. Ensure `opencode plugin list` lists `privacy-guard`, the config uses `"plugins"` with a directory path, and restart OpenCode.
 - If `model.blocked` reason is `provider_not_in_route_map`:
   - Add a route for that provider in `PRIVACY_GUARD_ROUTES` and a matching PasteGuard instance/config. There is no runtime bypass; the provider remains blocked until mapped.
 - If `model.blocked` reason is `route_mismatch`:
-  - The effective provider baseURL does not match the guard route. Restart OpenCode; if it persists, inspect `opencode debug config` and the plugin `config` hook.
+  - The actual model request URL does not match the guard route. Restart OpenCode; if it persists, inspect `opencode plugin list` and the latest `model.dispatch`/`model.blocked` events in the travel log.
 - If `model.blocked` reason is `guard_unavailable`:
   - The provider is mapped but its PasteGuard route is unhealthy. Start/repair PasteGuard; mapped providers stay fail-closed with no bypass. Do not retry unmasked.
 - If a provider returns 429/insufficient credits:

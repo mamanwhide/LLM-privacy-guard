@@ -118,6 +118,7 @@ button, input { font: inherit; }
 .section-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .section-head h2, .panel-head h2 { margin: 0; font-size: 0.92rem; font-weight: 750; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-2); }
 .hint { margin: 4px 0 0; color: var(--muted); font-size: 0.7rem; line-height: 1.45; }
+.section-head .hint { max-width: 78ch; }
 .section-subhead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 4px; }
 .section-subhead h3 { margin: 0; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
 .segmented { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
@@ -128,13 +129,14 @@ button, input { font: inherit; }
 }
 .seg:hover { border-color: var(--accent); color: var(--accent); }
 .seg.active { background: var(--accent); color: var(--on-accent); border-color: var(--accent); box-shadow: 0 4px 14px -6px color-mix(in srgb, var(--accent) 60%, transparent); }
-.kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; width: 100%; }
+.kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; width: 100%; }
+#window-stats { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .kpi {
   background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
   padding: 14px 16px; box-shadow: var(--shadow); min-width: 0;
 }
 .kpi-label { font-size: 0.62rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
-.kpi-value { font-family: var(--mono); font-size: clamp(1.25rem, 1.8vw, 1.65rem); font-weight: 750; line-height: 1.15; margin-top: 6px; color: var(--text); letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.kpi-value { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: clamp(1.25rem, 1.8vw, 1.65rem); font-weight: 750; line-height: 1.15; margin-top: 6px; color: var(--text); letter-spacing: -0.02em; overflow-wrap: anywhere; }
 .kpi-value.accent { color: var(--accent); }
 .kpi-value.info { color: var(--info); }
 .kpi-value.teal { color: var(--teal); }
@@ -142,24 +144,26 @@ button, input { font: inherit; }
 .kpi-value.error { color: var(--error); }
 .kpi-sub { font-size: 0.66rem; color: var(--muted); margin-top: 4px; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
-.panel-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 12px; }
+.panel-grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; }
+.panel-grid > .panel { grid-column: span 4; }
+.panel-grid > .panel--wide { grid-column: 1 / -1; }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; box-shadow: var(--shadow); min-width: 0; }
-.panel-title { font-size: 0.66rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 10px; display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.panel-title { font-size: 0.66rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 12px; display: flex; justify-content: space-between; gap: 8px; align-items: center; min-height: 16px; }
 .bar-list { display: flex; flex-direction: column; gap: 7px; }
-.bar-row { display: grid; grid-template-columns: minmax(88px, 1.1fr) 1fr 44px; align-items: center; gap: 8px; min-width: 0; }
-.bar-label { font-family: var(--mono); font-size: 0.62rem; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-row { display: grid; grid-template-columns: minmax(120px, 180px) minmax(80px, 1fr) 52px; align-items: center; gap: 10px; min-width: 0; }
+.bar-label { font-family: var(--mono); font-size: 0.64rem; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar-track { height: 7px; background: var(--surface-3); border-radius: 999px; overflow: hidden; }
 .bar-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width 0.3s ease; }
 .bar-fill.secret { background: var(--error); }
 .bar-fill.entity { background: var(--teal); }
-.bar-count { font-family: var(--mono); font-size: 0.67rem; text-align: right; color: var(--text); }
-.timeline { display: flex; align-items: flex-end; gap: 2px; height: 130px; padding: 2px 1px 0; overflow-x: auto; }
-.timeline-bucket { flex: 1 0 5px; min-width: 5px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 3px; }
-.timeline-bars { display: flex; align-items: flex-end; gap: 1px; height: 104px; width: 100%; justify-content: center; }
-.timeline-bar { width: 50%; max-width: 7px; min-height: 1px; border-radius: 2px 2px 0 0; background: var(--accent); opacity: 0.9; }
+.bar-count { font-family: var(--mono); font-variant-numeric: tabular-nums; font-size: 0.68rem; text-align: right; color: var(--text); }
+.timeline { display: flex; align-items: flex-end; gap: 3px; height: 190px; padding: 6px 4px 0; overflow-x: auto; }
+.timeline-bucket { flex: 1 1 0; min-width: 8px; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; gap: 5px; }
+.timeline-bars { display: flex; align-items: flex-end; gap: 2px; height: 152px; width: 100%; justify-content: center; border-bottom: 1px solid var(--border); }
+.timeline-bar { width: 42%; max-width: 14px; min-height: 1px; border-radius: 3px 3px 0 0; background: var(--accent); opacity: 0.9; }
 .timeline-bar.requests { background: var(--info); opacity: 0.62; }
-.timeline-label { font-family: var(--mono); font-size: 0.48rem; color: var(--muted); white-space: nowrap; }
-.timeline-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 8px; font-size: 0.6rem; color: var(--muted); }
+.timeline-label { font-family: var(--mono); font-size: 0.6rem; color: var(--muted); white-space: nowrap; }
+.timeline-legend { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 0; font-size: 0.6rem; color: var(--muted); text-transform: none; letter-spacing: 0; font-weight: 500; }
 .timeline-legend span { display: inline-flex; align-items: center; gap: 4px; }
 .legend-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
 .note { min-height: 0; color: var(--muted); font-size: 0.64rem; line-height: 1.45; }
@@ -218,6 +222,21 @@ button, input { font: inherit; }
 .masked-item:last-child { margin-bottom: 0; }
 .masked-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .masked-item-examples { font-family: var(--mono); font-size: 0.6rem; color: var(--muted); margin-top: 4px; overflow-wrap: anywhere; }
+.compare-field { border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 10px; margin-bottom: 10px; }
+.compare-field:last-child { margin-bottom: 0; }
+.compare-field-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+.compare-path { font-family: var(--mono); font-size: 0.58rem; color: var(--muted); overflow-wrap: anywhere; }
+.compare-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+.compare-col { min-width: 0; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); overflow: hidden; }
+.compare-col-head { padding: 7px 10px; font-size: 0.58rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; gap: 6px; }
+.compare-col-head.original { background: var(--surface-3); color: var(--text-2); }
+.compare-col-head.masked { background: var(--accent-soft); color: var(--accent); }
+.compare-pre { margin: 0; padding: 10px; font-family: var(--mono); font-size: 0.64rem; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; max-height: 280px; overflow: auto; color: var(--text-2); }
+.orig-mark { background: var(--error-bg); border-radius: 4px; padding: 1px 3px; }
+.replace-list { display: flex; flex-direction: column; gap: 5px; margin-top: 8px; }
+.replace-row { display: grid; grid-template-columns: minmax(96px, auto) 1fr; gap: 8px; align-items: start; font-family: var(--mono); font-size: 0.6rem; }
+.replace-placeholder { color: var(--accent); font-weight: 700; overflow-wrap: anywhere; }
+.replace-original { color: var(--text-2); background: var(--error-bg); border: 1px solid color-mix(in srgb, var(--error) 25%, transparent); border-radius: 6px; padding: 2px 6px; overflow-wrap: anywhere; }
 .meta-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; }
 .meta { background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; min-width: 0; }
 .meta-label { font-size: 0.54rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); font-weight: 700; }
@@ -232,8 +251,16 @@ button, input { font: inherit; }
   opacity: 0; transform: translateY(8px); transition: opacity 0.2s ease, transform 0.2s ease; pointer-events: none;
 }
 .toast.show { opacity: 1; transform: none; }
+#all-time-entities { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 32px; }
+#all-time-entities > .empty { grid-column: 1 / -1; }
+@media (max-width: 1280px) {
+  #window-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #all-time-entities { grid-template-columns: 1fr; }
+}
 @media (max-width: 1100px) {
   .workspace { grid-template-columns: 1fr; }
+  .panel-grid > .panel { grid-column: span 6; }
+  .panel-grid > .panel--wide { grid-column: 1 / -1; }
   .detail-panel { position: fixed; inset: 0; z-index: 50; max-height: none; border-radius: 0; border: 0; display: none; }
   .detail-panel.open { display: block; }
   .detail-mobile-bar { display: flex; position: sticky; top: 0; z-index: 2; padding: 10px 14px; background: var(--surface); border-bottom: 1px solid var(--border); }
@@ -258,9 +285,10 @@ button, input { font: inherit; }
   .request-row { padding: 11px 12px; }
   .detail-content { padding: 14px; }
   .request-list { max-height: 65vh; }
-  .kpi-grid { grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; }
+  #kpi-grid, #window-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .panel-grid > .panel { grid-column: 1 / -1; }
   .kpi { padding: 12px; }
-  .bar-row { grid-template-columns: minmax(78px, 1fr) 1.5fr 38px; }
+  .bar-row { grid-template-columns: minmax(96px, 1fr) 1.4fr 44px; gap: 8px; }
 }
 `;
 
@@ -276,7 +304,11 @@ var state = {
   maskedOnly: false,
   search: '',
   lastUpdated: null,
-  loading: false
+  loading: false,
+  compareId: null,
+  compare: null,
+  compareLoading: false,
+  compareError: null
 };
 
 function escapeHtml(value) {
@@ -347,6 +379,113 @@ function formatMaskedPreview(maskedContent, entities, secrets) {
     var category = categoryForType(type, entities, secrets);
     return '<span class="ph' + (category === 'secret' ? ' secret' : '') + '">' + token + '</span>';
   });
+}
+
+function highlightOriginal(original, replacements) {
+  var html = escapeHtml(original);
+  (replacements || []).forEach(function (entry) {
+    var needle = escapeHtml(entry.original || '');
+    if (!needle) return;
+    html = html.split(needle).join('<span class="orig-mark">' + needle + '</span>');
+  });
+  return html;
+}
+
+function ensureComparison(log) {
+  var id = log && log.comparison_id;
+  if (!id || !log.has_comparison) {
+    state.compareId = null;
+    state.compare = null;
+    state.compareLoading = false;
+    state.compareError = null;
+    return;
+  }
+  if (state.compareId === id && (state.compareLoading || state.compare || state.compareError)) return;
+  state.compareId = id;
+  state.compare = null;
+  state.compareError = null;
+  state.compareLoading = true;
+  fetch('/dashboard/api/compare?id=' + encodeURIComponent(id))
+    .then(function (res) {
+      if (!res.ok) {
+        throw new Error(res.status === 404 ? 'expired or evicted from memory' : 'HTTP ' + res.status);
+      }
+      return res.json();
+    })
+    .then(function (data) {
+      if (state.compareId !== id) return;
+      state.compare = data;
+      state.compareLoading = false;
+      renderDetail();
+    })
+    .catch(function (err) {
+      if (state.compareId !== id) return;
+      state.compareLoading = false;
+      state.compareError = String(err && err.message ? err.message : err);
+      renderDetail();
+    });
+}
+
+function compareSectionHtml(item) {
+  var log = item.log;
+  if (!item.isMasked) {
+    return '<div class="detail-section"><h3>Original vs masked sent</h3>' +
+      '<div class="notice">No masking was needed for this request. The original message and the message sent to the provider are identical.</div></div>';
+  }
+  if (!log.has_comparison || !log.comparison_id) {
+    return '<div class="detail-section"><h3>Original vs masked sent</h3>' +
+      '<div class="notice warn"><strong>Original-vs-masked comparison is unavailable for this request.</strong> Comparisons are captured in memory only (not SQLite), so older logs, entries before a PasteGuard restart/reload, or LRU-evicted requests cannot show the original. The masked message that was sent is shown below.</div></div>';
+  }
+  if (state.compareLoading || (!state.compare && !state.compareError)) {
+    return '<div class="detail-section"><h3>Original vs masked sent</h3><div class="notice">Loading original vs masked comparison…</div></div>';
+  }
+  if (state.compareError) {
+    return '<div class="detail-section"><h3>Original vs masked sent</h3>' +
+      '<div class="notice warn"><strong>Comparison could not be loaded:</strong> ' + escapeHtml(state.compareError) + '.</div></div>';
+  }
+  var rec = state.compare;
+  var fields = Array.isArray(rec.fields) ? rec.fields : [];
+  var header = '<div class="req-chips" style="margin-bottom:8px">' +
+    '<span class="chip accent">' + escapeHtml(rec.changedFields || fields.length) + ' changed field' + ((rec.changedFields || fields.length) === 1 ? '' : 's') + '</span>' +
+    '<span class="chip secret">' + escapeHtml(rec.replacements || 0) + ' replacement' + ((rec.replacements || 0) === 1 ? '' : 's') + '</span>' +
+    (rec.provider ? '<span class="chip">' + escapeHtml(String(rec.provider).toUpperCase()) + '</span>' : '') +
+    (rec.model ? '<span class="chip">' + escapeHtml(rec.model) + '</span>' : '') +
+    (rec.truncated ? '<span class="chip warn" title="Per-field or total capture limit reached; some changed fields may be omitted">Truncated capture</span>' : '') +
+    '</div>' +
+    '<div class="notice">Original text is kept <strong>in memory only</strong> inside PasteGuard for this local dashboard (not sent to the provider, not stored in SQLite). It expires on restart or LRU eviction (about 20 requests).</div>' +
+    (rec.truncated ? '<div class="notice warn">Capture limit reached: some fields are truncated at 40,000 characters or omitted after 1,500,000 captured characters. The message actually sent is still fully masked upstream.</div>' : '');
+  if (fields.length === 0) {
+    return '<div class="detail-section"><h3>Original vs masked sent</h3>' + header +
+      '<div class="notice warn">Masking was detected, but no changed text field was captured for this comparison.</div></div>';
+  }
+  var body = fields.map(function (field) {
+    var title = '<div class="compare-field-head">' +
+      '<span class="badge ' + (field.role ? 'neutral' : 'custom') + '">' + escapeHtml(field.role || 'field') + '</span>' +
+      '<span class="compare-path">' + escapeHtml(field.path || field.label || '') + '</span>' +
+      (field.truncated ? '<span class="chip warn">Field truncated</span>' : '') +
+      '</div>';
+    var replacements = Array.isArray(field.replacements) ? field.replacements : [];
+    var replacementsHtml = replacements.length > 0
+      ? '<div class="replace-list">' + replacements.map(function (entry) {
+          return '<div class="replace-row">' +
+            '<span class="replace-placeholder">' + escapeHtml(entry.placeholder) + '</span>' +
+            '<span class="replace-original">' + escapeHtml(entry.original) + '</span>' +
+            '</div>';
+        }).join('') + '</div>'
+      : '';
+    return '<div class="compare-field">' + title +
+      '<div class="compare-grid">' +
+        '<div class="compare-col">' +
+          '<div class="compare-col-head original"><span>Original message (not sent)</span><span>' + escapeHtml(String(field.original || '').length) + ' chars</span></div>' +
+          '<pre class="compare-pre">' + highlightOriginal(field.original || '', replacements) + '</pre>' +
+        '</div>' +
+        '<div class="compare-col">' +
+          '<div class="compare-col-head masked"><span>Masked message sent to provider</span><span>' + escapeHtml(String(field.masked || '').length) + ' chars</span></div>' +
+          '<pre class="compare-pre">' + formatMaskedPreview(field.masked || '', item.entities, item.secrets) + '</pre>' +
+        '</div>' +
+      '</div>' + replacementsHtml + '</div>';
+  }).join('');
+  return '<div class="detail-section"><h3>Original vs masked sent</h3>' + header + body + '</div>';
 }
 
 function barsHtml(counts, variantFor, emptyText) {
@@ -687,6 +826,7 @@ function renderDetail() {
   panel.classList.toggle('open', state.detailOpen && isMobile);
   document.body.classList.toggle('drawer-open', state.detailOpen && isMobile);
   var log = item.log;
+  ensureComparison(log);
   var entities = item.entities;
   var secrets = item.secrets;
   var parsed = item.parsed;
@@ -737,6 +877,7 @@ function renderDetail() {
       '<div class="detail-header-badges">' + headerBadges + '</div>' +
     '</div>' +
     summaryChips +
+    compareSectionHtml(item) +
     maskedItems +
     '<div class="detail-section">' +
       '<h3>Masked message' + (log.masked_content ? '<button type="button" class="btn small" onclick="copyPreview()">Copy preview</button>' : '') + '</h3>' +
@@ -846,6 +987,7 @@ async function fetchSummaryOnly() {
 
 async function refreshAll(manual) {
   if (state.loading) return;
+  if (!manual && document.hidden) return;
   state.loading = true;
   try {
     var results = await Promise.all([
@@ -889,7 +1031,10 @@ function updateUpdated() {
 }
 
 refreshAll(false);
-setInterval(function () { refreshAll(false); }, 5000);
+setInterval(function () { refreshAll(false); }, 10000);
+document.addEventListener('visibilitychange', function () {
+  if (!document.hidden) refreshAll(false);
+});
 window.addEventListener('resize', syncDetailLayout);
 `;
 
@@ -985,6 +1130,22 @@ const DashboardPage: FC = () => (
 							</div>
 						</div>
 						<div class="panel-grid">
+							<div class="panel panel--wide">
+								<div class="panel-title">
+									<span>Timeline: requests vs masked placeholders</span>
+									<div class="timeline-legend">
+										<span>
+											<i class="legend-dot" style="background: var(--info)" /> Requests
+										</span>
+										<span>
+											<i class="legend-dot" style="background: var(--accent)" /> Masked placeholders
+										</span>
+									</div>
+								</div>
+								<div id="panel-timeline">
+									<div class="empty">Loading...</div>
+								</div>
+							</div>
 							<div class="panel">
 								<div class="panel-title">Masked placeholders in window (stored preview)</div>
 								<div id="panel-placeholders" class="bar-list">
@@ -1001,20 +1162,6 @@ const DashboardPage: FC = () => (
 								<div class="panel-title">Secret detections (window)</div>
 								<div id="panel-secrets" class="bar-list">
 									<div class="empty">Loading...</div>
-								</div>
-							</div>
-							<div class="panel">
-								<div class="panel-title">Timeline: requests vs masked placeholders</div>
-								<div id="panel-timeline">
-									<div class="empty">Loading...</div>
-								</div>
-								<div class="timeline-legend">
-									<span>
-										<i class="legend-dot" style="background: var(--info)" /> Requests
-									</span>
-									<span>
-										<i class="legend-dot" style="background: var(--accent)" /> Masked placeholders
-									</span>
 								</div>
 							</div>
 						</div>

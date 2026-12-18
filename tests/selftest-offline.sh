@@ -9,15 +9,23 @@ export PRIVACY_LOG_DIR="$fixture/logs"
 export OPENCODE_SELFTEST_MODEL="deepseek/test-model"
 unset PRIVACY_TRAVEL_LOG
 mkdir -p "$PRIVACY_LOG_DIR" "$fixture/bin"
-printf '%s\n' '{"plugin":["./privacy/privacy-guard.ts"]}' >"$PRIVACY_OPENCODE_CONFIG"
+printf '%s\n' '{"plugins":["./privacy/privacy-guard"]}' >"$PRIVACY_OPENCODE_CONFIG"
 export PATH="$fixture/bin:$PATH"
 export FIXTURE="$fixture"
 
 cat >"$fixture/bin/opencode" <<'MOCK'
 #!/usr/bin/env bash
 set -eu
+log="${PRIVACY_TRAVEL_LOG:-$PRIVACY_LOG_DIR/travel-log.jsonl}"
+if [[ $1 == plugin && $2 == list ]]; then
+  jq -nc '{event:"guard.route",provider:"deepseek",baseURL:"http://127.0.0.1:3000/openai/v1"}' >>"$log"
+  jq -nc '{event:"guard.route",provider:"openai",baseURL:"http://127.0.0.1:3003/openai/v1"}' >>"$log"
+  printf 'ID             VERSION  SOURCE\n'
+  printf 'privacy-guard  local    /fixture/privacy/privacy-guard\n'
+  exit
+fi
 if [[ $1 == debug ]]; then
-  printf '%s\n' '{"provider":{"openai":{"options":{"baseURL":"http://127.0.0.1:3003/openai/v1"}},"deepseek":{"options":{"baseURL":"http://127.0.0.1:3000/openai/v1"}}}}'
+  printf '%s\n' '[{"info":{"plugins":["./privacy/privacy-guard"]}}]'
   exit
 fi
 printf '%s' "${!#}" | awk '{print $NF}' >"$FIXTURE/open-code-marker"
@@ -25,7 +33,7 @@ event_session="session-1"
 [[ $CASE != wrong-session ]] || event_session="session-2"
 model="test-model"
 [[ $CASE != wrong-model ]] || model="other"
-jq -nc --arg sid "$event_session" --arg model "$model" '{event:"model.dispatch", session:$sid, provider:"deepseek", model:$model, guarded:true, baseURLMatch:true}' >"${PRIVACY_TRAVEL_LOG:-$PRIVACY_LOG_DIR/travel-log.jsonl}"
+jq -nc --arg sid "$event_session" --arg model "$model" '{event:"model.dispatch", session:$sid, provider:"deepseek", model:$model, guarded:true, baseURLMatch:true}' >"$log"
 printf '%s\n' '{"sessionID":"session-1"}'
 MOCK
 

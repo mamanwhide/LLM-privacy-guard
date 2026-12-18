@@ -9,7 +9,7 @@ Local-first privacy control for OpenCode and other LLM clients. It prevents raw 
 
 This skill is the operational procedure. The enforcement is implemented by:
 
-- the `privacy-guard` OpenCode plugin (`privacy-guard.ts`),
+- the `privacy-guard` OpenCode V2 plugin (`privacy-guard/index.ts`, loaded from the `plugins` directory entry),
 - one or more local PasteGuard proxies (`pasteguard/`),
 - the global `AGENTS.md` policy and the `privacy-auditor` subagent.
 
@@ -347,7 +347,7 @@ Run these after installation and after any change:
 
 1. **Health:** all selected PasteGuard instances return `status: healthy`. `services:{}` is normal in the fast profile; `detector: up` is required only for semantic PII.
 2. **Upstream:** `/info` shows the expected provider base URL for each route.
-3. **Routing:** `opencode debug config` shows the PasteGuard baseURL for configured providers; `model.dispatch` has `guarded:true`, `baseURLMatch:true`.
+3. **Routing:** `opencode plugin list` lists `privacy-guard` from the plugin directory; the latest `model.dispatch` has `guarded:true`, `baseURLMatch:true`, and a PasteGuard `baseURL`. OpenCode V1 plugins and `.ts` file paths are skipped by the V2 loader.
 4. **Mask canary:** send a synthetic request through a route and verify PasteGuard `masked_content` contains placeholders and no raw canary. `/api/mask` only if present in that PasteGuard version.
 5. **Proxy evidence:** match the OpenCode session and provider/model in the travel log, then locate the request nonce in that provider’s PasteGuard log (`status_code`, `latency_ms`). `model.dispatch` alone is not end-to-end proof.
 6. **Masking evidence:** `entities`/`secrets_types` and `masked_content` show the expected categories; raw canary absent.

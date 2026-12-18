@@ -89,8 +89,8 @@ If a secret or PII may have left the machine or reached an untrusted system:
 ## Verification checklist
 
 - [ ] PasteGuard `/health` is healthy and `/info` upstream matches the route.
-- [ ] `opencode debug config` points the active provider at PasteGuard.
-- [ ] `model.dispatch` shows `guarded:true`, `action:"delegated"`, and `baseURLMatch:true`.
+- [ ] `opencode plugin list` lists `privacy-guard` from the plugin directory (OpenCode V2).
+- [ ] `model.dispatch` shows `guarded:true`, `action:"delegated"`, `baseURLMatch:true`, and the expected PasteGuard `baseURL`.
 - [ ] The same request appears in PasteGuard logs with `masked_content` placeholders and no raw canary.
 - [ ] The direct proxy canary passes on each selected route (`selftest.sh --providers LIST`).
 - [ ] Travel log has no raw values.

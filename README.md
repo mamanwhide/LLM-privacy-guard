@@ -6,7 +6,7 @@ The plugin chooses and checks the route. PasteGuard performs the masking. The fa
 
 ## Installation
 
-The project records a Linux deployment with OpenCode 1.19.5, PasteGuard 0.9.11, and Docker Compose 2.40.3. The CLI requires Python 3.10 or later. The proxy startup script requires Python with PyYAML, Docker Compose, Bash, and curl. The verification scripts also use jq and GNU coreutils.
+The project targets **OpenCode 2.5.1** (V2 plugin API), PasteGuard 0.9.11, and Docker Compose 2.40.3 on Linux. The V1 plugin implementation does not run in V2: register the plugin directory through `"plugins"` (not a `.ts` file through `"plugin"`). The CLI requires Python 3.10 or later. The proxy startup script requires Python with PyYAML, Docker Compose, Bash, and curl. The verification scripts also use jq and GNU coreutils.
 
 1. Place this repository at `~/.config/opencode/privacy`. Keep client-specific rules, SQLite databases, credentials, and travel logs outside version control.
 2. Merge the plugin registration and provider settings from the example into the existing OpenCode configuration. Preserve other plugins, models, and MCP settings. [Configuration example](integrations/opencode.jsonc.example)
@@ -52,17 +52,19 @@ Compose publishes each proxy on the host loopback interface. OpenCode connects t
 | Stage | Component | Behavior |
 |---|---|---|
 | Startup | Plugin `config` hook | Writes the proxy base URL for every mapped provider, including routes that are down. |
-| Dispatch | Plugin `chat.params` hook | Checks `/health`, the expected upstream host in `/info` when configured, and the provider base URL. A missing mapping, unhealthy route, missing rewrite, or URL mismatch raises an error and records `model.blocked`. |
-| Context | Plugin message transform | Counts recognized patterns in message parts and records scan metadata. Provider state can still be unresolved when this hook runs. |
+| Dispatch | Plugin `ctx.provider.transform`, `model.request`, and `http.request` hooks | `model.request` rewrites the provider base URL for a mapped route. `http.request` checks `/health` and `/info`, verifies the actual request URL against the expected PasteGuard URL, and records `model.dispatch` or throws to record `model.blocked` before an unmasked request leaves the machine. |
+| Context | Plugin `ctx.session.hook("context")` | Counts recognized patterns in V2 message/system parts and records scan metadata. |
 | Transport | PasteGuard | Applies configured rules to request content, forwards it upstream, and restores request-scoped placeholders in supported responses. Each subsequent request is scanned again. |
-| Tool execution | Plugin before/after hooks | Classifies arguments, sensitive file references, and output. Optional egress blocking applies to recognized network calls with detected high-confidence secrets. |
+| Tool execution | Plugin `ctx.tool.hook("execute.before"/"execute.after")` | Classifies arguments, sensitive file references, and output. Optional egress blocking applies to recognized network calls with detected high-confidence secrets. |
 | Evidence | Operator and OpenCode integrations | Review artifacts, minimize data, and irreversibly redact shared material. Keep original values and restoration mappings local. |
 
-The local proxy preserves session history while supporting restoration in tool calls. Earlier design alternatives included session redactors (`opencode-warden`, `opencode-redactor`, and `opencode-privacy-masking`), external proxy or vault integrations (`opencode-cloakpipe` and `corp-gate`), and manual redaction. The selected design adds a Docker dependency, a service per configured upstream, and detector latency when semantic scanning is enabled. [Plugin implementation](privacy-guard.ts)
+The local proxy preserves session history while supporting restoration in tool calls. Earlier design alternatives included session redactors (`opencode-warden`, `opencode-redactor`, and `opencode-privacy-masking`), external proxy or vault integrations (`opencode-cloakpipe` and `corp-gate`), and manual redaction. The selected design adds a Docker dependency, a service per configured upstream, and detector latency when semantic scanning is enabled. [Plugin implementation](privacy-guard/index.ts)
 
 ## Masking profiles and local rules
 
-The fast profile enables secret scanning across user, tool, function, MCP, system, developer, and assistant roles. The proxy's `secrets_detection.max_scan_chars: 0` allows a full secret scan. Plugin telemetry has a separate per-text limit. The plugin's detector catalogue describes what it can observe. Each provider YAML defines what its proxy masks.
+The fast profile enables secret scanning across user, tool, function, MCP, system, developer, and assistant roles, including assistant tool-call/tool-use arguments in the OpenAI and Anthropic extractors. The proxy's `secrets_detection.max_scan_chars: 0` allows a full secret scan. Plugin telemetry has a separate per-text limit. The plugin's detector catalogue describes what it can observe. Each provider YAML defines what its proxy masks.
+
+`pasteguard/denylist.local.yaml` also extends PasteGuard's built-in secret entities with local-rule coverage for cloud/API token formats (temporary AWS keys, AWS secret assignments, GitLab, Slack, Stripe `rk_`, Google, npm, PyPI, Hugging Face, SendGrid), 20+ char bearer/basic tokens, Azure storage keys, PPK private keys, environment-assignment secrets, and cards with separators. Local client-name matching intentionally has no `\b` wrapper so the name is masked even when it appears inside its own regex literal in config/tool output.
 
 Put client-specific patterns in `pasteguard/denylist.local.yaml`. For example, this synthetic rule masks one domain:
 
@@ -123,9 +125,9 @@ Run `privacy-ctl` from a terminal. Use its full path if `~/.local/bin` is outsid
 | `privacy-ctl backup` | Creates a timestamped copy of the OpenCode configuration. |
 | `privacy-ctl restore --from PATH` | Replaces the selected configuration with a backup. |
 
-`--config PATH` selects a configuration file. The default is `~/.config/opencode/opencode.jsonc`, overridable with `PRIVACY_OPENCODE_CONFIG`. Use `--dry-run` to preview an edit. CLI status reports registration on disk. A running session continues using the plugin state loaded at startup.
+`--config PATH` selects a configuration file. The default is `~/.config/opencode/opencode.jsonc`, overridable with `PRIVACY_OPENCODE_CONFIG`. Use `--dry-run` to preview an edit. `privacy-ctl status` reports the on-disk registration, whether the V2 plugin directory and entrypoint exist, the `opencode plugin list` loader result, and the last travel-log event. A running session continues using the plugin state loaded at startup, so restart OpenCode after changing the configuration.
 
-The CLI resolves `./privacy/privacy-guard.ts` relative to the selected configuration and checks the top-level `plugin` array. Disabling saves the positions and options of matching registrations in per-configuration state under `${XDG_DATA_HOME:-~/.local/share}/opencode/privacy/`. Enabling restores them. Other plugins retain their relative order. Editing the array can normalize its formatting and remove comments inside it. The CLI accepts JSONC comments and trailing commas. [CLI](privacy-ctl) · [Configuration editor](privacy-ctl.py)
+The CLI resolves `./privacy/privacy-guard` (a directory, as required by OpenCode V2) relative to the selected configuration and checks the top-level `plugins` array. A legacy `plugins` entry pointing to `./privacy/privacy-guard.ts` is reported as `legacy-file` and migrated to the directory form on `enable`. Disabling saves the positions and options of matching registrations in per-configuration state under `${XDG_DATA_HOME:-~/.local/share}/opencode/privacy/`. Enabling restores them. Other plugins retain their relative order. Editing the array can normalize its formatting and remove comments inside it. The CLI accepts JSONC comments and trailing commas. [CLI](privacy-ctl) · [Configuration editor](privacy-ctl.py)
 
 ## Runtime settings
 
@@ -134,7 +136,9 @@ The CLI resolves `./privacy/privacy-guard.ts` relative to the selected configura
 | `PRIVACY_GUARD_ROUTES` | Five bundled routes | Comma-separated route specifications, described below. |
 | `PASTEGUARD_PATH` | `/openai/v1` | Default proxy request path. |
 | `PASTEGUARD_HEALTH_TIMEOUT_MS` | `1500` | Startup probe timeout in milliseconds. |
-| `PRIVACY_DISPATCH_HEALTH_TIMEOUT_MS` | `800` | Per-dispatch probe timeout in milliseconds. |
+| `PRIVACY_DISPATCH_HEALTH_TIMEOUT_MS` | `3000` | Per-attempt probe timeout in milliseconds. |
+| `PRIVACY_DISPATCH_HEALTH_WAIT_MS` | `15000` | Fail-closed retry budget while PasteGuard restarts or is briefly stalled. |
+| `PRIVACY_DISPATCH_HEALTH_RETRY_DELAY_MS` | `500` | Delay between health probe retries. |
 | `PRIVACY_STRICT` | Off | Blocks a context containing detected secrets when the transform cannot establish a guarded route. |
 | `PRIVACY_EGRESS` | `log` | `log` records recognized network activity. `block` also rejects recognized calls carrying detected secrets. `off` skips network classification. Argument, file, and output observations still run. |
 | `PRIVACY_SCAN_MAX_CHARS` | `2000000` | Maximum characters scanned per text by the plugin. |
@@ -151,26 +155,32 @@ The plugin writes metadata to a JSON Lines travel log with mode `0600` and rotat
 
 ### Dashboard UI
 
-The dashboard is PasteGuard 0.9.11's upstream page, extended for this repository without rebuilding the image. Compose bind-mounts two files over the image source for every route:
+The dashboard is PasteGuard 0.9.11's upstream page, extended for this repository without rebuilding the image. Compose bind-mounts these files over the image source for every route:
 
 - `pasteguard/dashboard/page.tsx` -> `/pasteguard/src/views/dashboard/page.tsx`
 - `pasteguard/dashboard/dashboard.tsx` -> `/pasteguard/src/routes/dashboard.tsx`
+- `pasteguard/dashboard/log-content.ts` -> `/pasteguard/src/logging/log-content.ts`
+- `pasteguard/dashboard/compare-store.ts` -> `/pasteguard/src/compare-store.ts`
+- `pasteguard/dashboard/openai.ts`, `openai-responses.ts`, `anthropic.ts`, `codex.ts` -> `/pasteguard/src/routes/`
+- `pasteguard/dashboard/extractors/openai.ts`, `anthropic.ts` -> `/pasteguard/src/masking/extractors/`
 
 The extension adds:
 
-- A **full-width responsive layout** with a sticky top bar, responsive KPI cards, adaptive panel grid, and a master-detail workspace. On narrow screens the detail view becomes a full-screen drawer with a **Back to requests** button.
+- A **full-width responsive 12-column layout** (referencing Grafana/Datadog dashboard guidance: 4-column KPI cards, a full-width timeline, and equal 4-column breakdown panels) with a sticky top bar and a master-detail workspace. On narrow screens panels stack and the detail view becomes a full-screen drawer with a **Back to requests** button.
 - **Window analysis** with `5m`, `15m`, `1h`, `6h`, `24h`, `7d`, and `All` (default) from the latest 1000 requests per instance. On mobile, the window controls and summary cards stay above the request workspace, while the detailed charts move below it.
 - **Masked requests** count and percentage, **masked placeholders in the stored preview**, **entity/secret type counts**, error count, average scan time, and average latency.
 - **Entity, secret, and placeholder breakdowns** for the selected window, plus a requests-versus-placeholders timeline.
-- **Per-request detail panel** (the latest request is selected automatically): request metadata (source, provider, model, status, latency, scan time, tokens, user agent), **masked message preview with highlighted placeholders**, placeholder occurrences with example placeholder tokens, detected entity types, detected secret types, error message, and a copy-preview button.
+- **Per-request detail panel** (the latest request is selected automatically): request metadata (source, provider, model, status, latency, scan time, tokens, user agent), **Original vs masked sent** side-by-side comparison of changed fields, **masked message preview with highlighted placeholders**, placeholder occurrences with example placeholder tokens, detected entity types, detected secret types, error message, and a copy-preview button.
+- The **Original vs masked sent** section compares the original client request with the exact request passed upstream by PasteGuard, including assistant `tool_calls`/`tool_use` arguments. It is keyed by the SHA-256 of the stored masked preview and fetched on demand from `GET /dashboard/api/compare?id=<sha256>`. Original text is held in memory only in the PasteGuard process, never written to SQLite: up to 20 recent requests, 40,000 chars per field, and 1,500,000 captured chars per request; entries expire on restart, LRU eviction, or `PRIVACY_COMPARE_DISABLE=1`. Older requests show an unavailable notice while the masked message remains visible.
 - **Request list** rows show clear summary chips for detected entity/secret types, preview placeholder counts, and truncation state instead of a blank masked column. Includes search (`id`, `model`, `entity`, `secret`, `status`), a **Masked only** toggle, and selection highlighting.
 - A **masked message truncation notice** when the 20,000-character preview cutoff hides placeholders; detected types from the full masking pass remain visible.
 - A lightweight aggregation endpoint: `GET /dashboard/api/summary?window=<seconds>` (`0` = all). It reads up to 1000 rows and returns counts only.
 
 Interpretation limits:
 
-- Raw secret values are never stored or shown. The UI displays the stored masked preview, placeholder tokens, detected types, and counts only.
-- `masked_content` is truncated by PasteGuard at 20,000 characters per request. Placeholder counts parsed from a truncated preview are partial; the page marks truncated requests and reports how many previews were truncated. Entity counts in the window panel are per-request counts; secret counts are recorded secret-type match counts.
+- Raw secret values are not written to the request log database or travel log. The **Original vs masked sent** panel can display the original text of recent masked fields from process memory to an operator with dashboard access; protect the dashboard, keep it local, and restart the route to clear in-memory originals. `PRIVACY_COMPARE_DISABLE=1` disables original capture.
+- The fast profile's semantic name/location detector is disabled; it masks configured secrets, pattern-based PII, and local denylist rules only. Arbitrary person names or locations are not guaranteed to be masked unless added to `denylist.local.yaml` or a semantic detector is enabled.
+- `masked_content` is capped at 20,000 characters per request. The `log-content.ts` override emits placeholder-bearing excerpts with surrounding context first, then heads of the remaining spans (user/tool before system), so masked messages remain visible even when the request has a long system prompt. If placeholders exceed the preview budget, counts parsed from the preview are partial; the page marks truncated requests and reports how many previews were truncated. Entity counts in the window panel are per-request counts; secret counts are recorded secret-type match counts.
 - Window aggregates use the latest 1000 requests (the dashboard notes when the sample is capped). The request list shows the latest 100 requests.
 - Grouping is **per time window and per request**. PasteGuard's request log schema does not store an OpenCode session ID, so per-session grouping requires adding a session identifier to the proxy log schema.
 - Overrides are pinned to PasteGuard 0.9.11. If the upstream image is upgraded, re-check imports, routes, and the database schema in `dashboard.tsx` and `page.tsx`.
@@ -192,7 +202,7 @@ jq -c 'select(.event == "model.blocked") | {ts, session, provider, reason, statu
 |---|---|
 | `provider_not_in_route_map` | Add the provider and its expected upstream to the route map and restart OpenCode. |
 | `guard_unavailable` | Inspect the route's `/health`, `/info`, and container status. Health is checked again on the next dispatch. |
-| `provider_not_routed` or `route_mismatch` | Check plugin registration and the effective provider URL using `opencode debug config`. Restart after fixing the configuration. |
+| `provider_not_routed` or `route_mismatch` | Confirm `opencode plugin list` lists `privacy-guard`, then check the latest `model.dispatch` event in the travel log for `baseURLMatch:true` and the expected PasteGuard URL. Restart OpenCode after fixing the configuration. |
 | Placeholder appears in a local tool argument | Confirm request-scoped restoration with a synthetic tool call. Avoid reusing placeholders across requests. |
 | Slow requests or high container memory | Check the detector profile, context length, and container memory. Run only the routes you use. |
 | Provider quota error | Check the upstream status and account quota independently of the proxy masking result. |

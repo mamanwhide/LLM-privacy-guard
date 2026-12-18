@@ -5,6 +5,7 @@ import { basicAuth } from "hono/basic-auth";
 import { buildCss } from "hono-tailwind";
 import { z } from "zod";
 import { type Config, getConfig } from "../config";
+import { comparisonKey, getComparisonById } from "../compare-store";
 import { getLogger, type RequestLog } from "../logging/logger";
 import DashboardPage from "../views/dashboard/page";
 
@@ -59,11 +60,11 @@ function sumCounts(target: Record<string, number>, source: Record<string, number
 	}
 }
 
-function buildWindowSummary(
+async function buildWindowSummary(
 	logs: RequestLog[],
 	windowSeconds: number,
 	sampleCapped: boolean,
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
 	const now = Date.now();
 	const timestamps = logs
 		.map((log) => new Date(log.timestamp).getTime())
@@ -96,7 +97,13 @@ function buildWindowSummary(
 	let latencySum = 0;
 	let latencyCount = 0;
 
-	for (const log of logs) {
+	for (let logIndex = 0; logIndex < logs.length; logIndex++) {
+		// Yield periodically so large summaries never starve /health for OpenCode's fail-closed probe.
+		if (logIndex > 0 && logIndex % 32 === 0) {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+		}
+		const log = logs[logIndex];
+		if (!log) continue;
 		const placeholders = countPlaceholders(log.masked_content);
 		const placeholderTotal = Object.values(placeholders).reduce((sum, count) => sum + count, 0);
 		const isMasked = Boolean(log.pii_detected) || Boolean(log.secrets_detected) || placeholderTotal > 0;
@@ -216,15 +223,46 @@ export function createDashboardRoutes(
 
 		const logger = getLogger();
 		const logs = await logger.getLogs(limit, offset);
+		const enriched = logs.map((log) => {
+			const id = comparisonKey(log.masked_content);
+			return {
+				...log,
+				comparison_id: id ?? null,
+				has_comparison: Boolean(id && getComparisonById(id)),
+			};
+		});
 
 		return c.json({
-			logs,
+			logs: enriched,
 			pagination: {
 				limit,
 				offset,
-				count: logs.length,
+				count: enriched.length,
 			},
 		});
+	});
+
+	/**
+	 * GET /api/compare - Retrieve in-memory original vs masked comparison
+	 */
+	const CompareQuerySchema = z.object({
+		id: z.string().regex(/^[a-f0-9]{64}$/),
+	});
+
+	routes.get("/api/compare", zValidator("query", CompareQuerySchema), (c) => {
+		const { id } = c.req.valid("query");
+		const record = getComparisonById(id);
+		if (!record) {
+			return c.json(
+				{
+					error: "comparison_unavailable",
+					message:
+						"Original-vs-masked comparison is not available. It is stored in memory only and expires on restart, LRU eviction, or when comparison capture is disabled.",
+				},
+				404,
+			);
+		}
+		return c.json(record);
 	});
 
 	/**
@@ -241,7 +279,7 @@ export function createDashboardRoutes(
 				: rawLogs;
 
 		return c.json(
-			buildWindowSummary(logs, windowSeconds, rawLogs.length >= SUMMARY_SAMPLE_LIMIT),
+			await buildWindowSummary(logs, windowSeconds, rawLogs.length >= SUMMARY_SAMPLE_LIMIT),
 		);
 	});
 

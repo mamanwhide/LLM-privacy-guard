@@ -97,11 +97,18 @@ case "$CMD" in
     echo "restart OpenCode to return to the default (unguarded) mode"
     ;;
   status)
-    if ! state="$(config_tool status)"; then
-      echo "plugin: error" >&2
-      exit 1
+    if [ "$DRY_RUN" -eq 0 ]; then
+      if ! state="$(config_tool status --runtime)"; then
+        echo "plugin: error" >&2
+        exit 1
+      fi
+    else
+      if ! state="$(config_tool status)"; then
+        echo "plugin: error" >&2
+        exit 1
+      fi
     fi
-    echo "plugin: $state"
+    printf '%s\n' "$state"
     echo "config: $CONFIG"
     if [ "$DRY_RUN" -eq 0 ]; then
       "$START" status

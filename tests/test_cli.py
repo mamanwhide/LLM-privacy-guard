@@ -7,6 +7,8 @@ import unittest
 
 
 CLI = Path(__file__).resolve().parents[1] / "privacy-ctl"
+GUARD = "./privacy/privacy-guard"
+LEGACY = "./privacy/privacy-guard.ts"
 
 
 class PluginRegistrationTest(unittest.TestCase):
@@ -20,18 +22,22 @@ class PluginRegistrationTest(unittest.TestCase):
         return subprocess.run(
             [CLI, *args, "--config", config or self.config],
             env={**os.environ, "XDG_DATA_HOME": str(self.root / "state")},
-            check=check, capture_output=True, text=True,
+            check=check,
+            capture_output=True,
+            text=True,
         )
 
     def test_exact_path_and_top_level_only(self):
         self.config.write_text('''{
-          "provider": {"example": {"plugin": ["./privacy/privacy-guard.ts"]}},
-          "plugin": ["./vendor/privacy/privacy-guard.ts", "./legacy-privacy-guard.ts"]
+          "provider": {"example": {"plugins": ["./privacy/privacy-guard"]}},
+          "plugins": ["./vendor/privacy/privacy-guard", "./legacy-privacy-guard"]
         }''')
         self.assertIn("plugin: disabled", self.cli("status", "--dry-run").stdout)
         self.cli("enable", "--no-start")
         self.assertIn("plugin: enabled", self.cli("status", "--dry-run").stdout)
-        self.assertEqual(len(json.loads(self.config.read_text())["plugin"]), 3)
+        entries = json.loads(self.config.read_text())["plugins"]
+        self.assertEqual(len(entries), 3)
+        self.assertEqual(entries[-1], GUARD)
 
     def test_missing_array_and_comments(self):
         for source in (
@@ -51,37 +57,44 @@ class PluginRegistrationTest(unittest.TestCase):
                         self.assertIn(comment, self.config.read_text())
 
     def test_roundtrip_restores_all_positions_and_options_per_config(self):
-        guard = "./privacy/privacy-guard.ts"
         originals = {}
         for name in ("a", "b"):
             config = self.root / (name + ".jsonc")
-            entries = [guard, "other", [(self.root / "privacy/privacy-guard.ts").as_uri(), {"owner": name}]]
+            entries = [GUARD, "other", [(self.root / "privacy/privacy-guard").as_uri(), {"owner": name}]]
             originals[config] = entries
-            config.write_text(json.dumps({"plugin": entries}))
+            config.write_text(json.dumps({"plugins": entries}))
             self.cli("disable", "--keep-containers", config=config)
             self.assertIn("plugin: disabled", self.cli("status", "--dry-run", config=config).stdout)
-            self.assertEqual(json.loads(config.read_text())["plugin"], ["other"])
+            self.assertEqual(json.loads(config.read_text())["plugins"], ["other"])
             self.cli("disable", "--keep-containers", config=config)
         for config, entries in originals.items():
             self.cli("enable", "--no-start", config=config)
-            self.assertEqual(json.loads(config.read_text())["plugin"], entries)
+            self.assertEqual(json.loads(config.read_text())["plugins"], entries)
 
     def test_legacy_state_is_restored_for_its_config_only(self):
         state = self.root / "state/opencode/privacy/guard-plugin-entry.json"
         state.parent.mkdir(parents=True)
-        entry = ["./privacy/privacy-guard.ts", {"enabled": True}]
+        entry = [GUARD, {"enabled": True}]
         state.write_text(json.dumps({"config": str(self.config), "index": 0, "entry": entry}))
-        self.config.write_text('{"plugin":["other"]}')
+        self.config.write_text('{"plugins":["other"]}')
         other = self.root / "other.jsonc"
         other.write_text("{}")
         self.cli("enable", "--no-start", config=other)
         self.assertTrue(state.exists())
         self.cli("enable", "--no-start")
-        self.assertEqual(json.loads(self.config.read_text())["plugin"], [entry, "other"])
+        self.assertEqual(json.loads(self.config.read_text())["plugins"], [entry, "other"])
         self.assertFalse(state.exists())
 
+    def test_legacy_file_path_is_reported_and_migrated(self):
+        self.config.write_text(json.dumps({"plugins": [LEGACY, "other"]}))
+        status = self.cli("status", "--dry-run").stdout
+        self.assertIn("plugin: legacy-file", status)
+        self.cli("enable", "--no-start")
+        self.assertEqual(json.loads(self.config.read_text())["plugins"], [GUARD, "other"])
+        self.assertIn("plugin: enabled", self.cli("status", "--dry-run").stdout)
+
     def test_invalid_jsonc_preserves_original(self):
-        for source in ('{"plugin": "wrong type"}', '{"plugin": [}', '{} /* unfinished', '{"plugin":[,]}'):
+        for source in ('{"plugins": "wrong type"}', '{"plugins": [}', '{} /* unfinished', '{"plugins":[,]}'):
             with self.subTest(source=source):
                 self.config.write_text(source)
                 result = self.cli("enable", "--no-start", check=False)

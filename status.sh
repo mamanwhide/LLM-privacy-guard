@@ -18,8 +18,22 @@ for PORT in 3000 3001 3002 3003 3004; do
   echo
 done
 
-echo "== OpenCode provider routes =="
-opencode debug config 2>/dev/null | jq -r '.provider | to_entries[] | select(.value.options.baseURL != null) | "\(.key)\t\(.value.options.baseURL)"' 2>/dev/null || echo "unable to read config"
+echo "== OpenCode v2 plugin loader =="
+if PLUGIN_LIST="$(timeout 20 opencode plugin list 2>&1)"; then
+  printf '%s\n' "$PLUGIN_LIST"
+  printf '%s\n' "$PLUGIN_LIST" | grep -q '^privacy-guard[[:space:]]' || echo "WARN: privacy-guard is not listed by opencode plugin list"
+else
+  echo "opencode plugin list unavailable"
+fi
+
+echo
+echo "== Guard routes (from travel log) =="
+if [ -f "$LOG" ]; then
+  jq -r 'select(.event=="guard.route") | "\(.provider)\t\(.baseURL)\tok=\(.ok)\tstatus=\(.status)"' "$LOG" 2>/dev/null | tail -n 10
+  echo "last_event: $(tail -n 1 "$LOG" | jq -r '[.ts, .event, (.guarded // ""), (.action // "")] | @tsv' 2>/dev/null)"
+else
+  echo "no travel log yet"
+fi
 
 echo
 echo "== Travel log (last 20 events) =="

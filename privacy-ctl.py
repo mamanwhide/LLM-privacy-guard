@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from urllib.parse import unquote, urlsplit
@@ -78,9 +80,9 @@ def parse_config(text: str):
         colon = next_token(source, end)
         start = next_token(source, colon + 1)
         value, end = decoder.raw_decode(source, start)
-        if key == "plugin":
+        if key == "plugins":
             if span is not None or not isinstance(value, list):
-                raise ConfigError("expected one top-level plugin array")
+                raise ConfigError("expected one top-level plugins array")
             span = (start, end)
         cursor = next_token(source, end)
         if source[cursor] == ",":
@@ -88,18 +90,36 @@ def parse_config(text: str):
     return config, span, root
 
 
-def is_ours(entry, config_path: Path) -> bool:
-    value = entry[0] if isinstance(entry, list) and entry else entry
+def entry_value(entry):
+    if isinstance(entry, list) and entry:
+        value = entry[0]
+    elif isinstance(entry, dict) and "package" in entry:
+        value = entry.get("package")
+    else:
+        value = entry
     if not isinstance(value, str):
-        return False
-    base = config_path.parent
+        return None
     if value.startswith("file://"):
         uri = urlsplit(value)
         if uri.netloc not in ("", "localhost") or uri.query or uri.fragment:
-            return False
+            return None
         value = unquote(uri.path)
-    candidate = base / value
-    return candidate.resolve() == (base / "privacy/privacy-guard.ts").resolve()
+    return value
+
+
+def entry_target(entry, config_path: Path) -> Path | None:
+    value = entry_value(entry)
+    if value is None:
+        return None
+    return (config_path.parent / value).resolve()
+
+
+def is_ours(entry, config_path: Path) -> bool:
+    return entry_target(entry, config_path) == (config_path.parent / "privacy/privacy-guard").resolve()
+
+
+def is_legacy_file(entry, config_path: Path) -> bool:
+    return entry_target(entry, config_path) == (config_path.parent / "privacy/privacy-guard.ts").resolve()
 
 
 def atomic_write(path: Path, text: str, mode: int) -> None:
@@ -136,22 +156,37 @@ def saved_entries(path: Path, config: Path):
 
 def toggle(text, config, state, mode, write):
     document, span, root = parse_config(text)
-    entries = document.get("plugin", [])
-    matches = [{"index": i, "entry": entry} for i, entry in enumerate(entries) if is_ours(entry, config)]
+    entries = document.get("plugins", [])
+    matches = [
+        {"index": i, "entry": entry}
+        for i, entry in enumerate(entries)
+        if is_ours(entry, config) or is_legacy_file(entry, config)
+    ]
+    directory_matches = [item for item in matches if is_ours(item["entry"], config)]
     if mode == "disable":
         if not matches:
             return "unchanged"
         indices = {item["index"] for item in matches}
         updated = [entry for i, entry in enumerate(entries) if i not in indices]
     else:
-        if matches:
+        if directory_matches:
             return "unchanged"
-        updated = list(entries)
-        if state and state.exists():
-            for item in saved_entries(state, config):
-                updated.insert(item["index"], item["entry"])
+        if matches:
+            indices = {item["index"] for item in matches}
+            first = min(indices)
+            updated = []
+            for i, entry in enumerate(entries):
+                if i == first:
+                    updated.append("./privacy/privacy-guard")
+                elif i not in indices:
+                    updated.append(entry)
         else:
-            updated.append("./privacy/privacy-guard.ts")
+            updated = list(entries)
+            if state and state.exists():
+                for item in saved_entries(state, config):
+                    updated.insert(item["index"], item["entry"])
+            else:
+                updated.append("./privacy/privacy-guard")
 
     rendered = json.dumps(updated, ensure_ascii=False, indent=2).replace("\n", "\n  ")
     if span:
@@ -160,7 +195,7 @@ def toggle(text, config, state, mode, write):
     else:
         # Insert before the first property so trailing comments remain attached.
         suffix = "," if document else ""
-        insertion = '\n  "plugin": ' + rendered + suffix + "\n"
+        insertion = '\n  "plugins": ' + rendered + suffix + "\n"
         result = text[:root + 1] + insertion + text[root + 1:]
     parse_config(result)
     if not write:
@@ -174,6 +209,45 @@ def toggle(text, config, state, mode, write):
     return "changed"
 
 
+def travel_log_summary() -> str:
+    default_dir = os.path.expanduser("~/.local/share/opencode/privacy")
+    log = Path(os.environ.get("PRIVACY_TRAVEL_LOG") or (Path(os.environ.get("PRIVACY_LOG_DIR", default_dir)) / "travel-log.jsonl"))
+    if not log.is_file():
+        return "none"
+    try:
+        lines = [line for line in log.read_text(errors="replace").splitlines() if line.strip()]
+        if not lines:
+            return "empty"
+        record = json.loads(lines[-1])
+        return f"{record.get('ts', '?')} {record.get('event', '?')}"
+    except (OSError, ValueError):
+        return "unreadable"
+
+
+def runtime_plugin_loader(source: Path) -> str:
+    executable = shutil.which("opencode")
+    if not executable:
+        return "unverified (opencode not found)"
+    try:
+        result = subprocess.run(
+            [executable, "plugin", "list"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"unverified ({type(exc).__name__})"
+    output = (result.stdout or "") + "\n" + (result.stderr or "")
+    for line in output.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("privacy-guard") and str(source) in stripped:
+            return "listed"
+    if "privacy-guard" in output:
+        return "listed"
+    return "not-listed"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="privacy-ctl.py")
     parser.add_argument("command", choices=["status", "check", "toggle"])
@@ -181,6 +255,7 @@ def main() -> int:
     parser.add_argument("--config", required=True)
     parser.add_argument("--state")
     parser.add_argument("--write", action="store_true")
+    parser.add_argument("--runtime", action="store_true")
     args = parser.parse_args()
     try:
         path = Path(args.config).resolve()
@@ -208,9 +283,25 @@ def main() -> int:
                 print(toggle(text, path, state, args.mode, args.write))
             else:
                 document, _, _ = parse_config(text)
-                entries = document.get("plugin", [])
+                entries = document.get("plugins", [])
+                legacy_entries = document.get("plugin")
                 if args.command == "status":
-                    print("enabled" if any(is_ours(item, path) for item in entries) else "disabled")
+                    has_directory = any(is_ours(item, path) for item in entries)
+                    has_legacy_file = any(is_legacy_file(item, path) for item in entries)
+                    if isinstance(legacy_entries, list):
+                        has_legacy_file = has_legacy_file or any(
+                            is_ours(item, path) or is_legacy_file(item, path)
+                            for item in legacy_entries
+                        )
+                    source = (path.parent / "privacy/privacy-guard").resolve()
+                    state = "enabled" if has_directory else ("legacy-file" if has_legacy_file else "disabled")
+                    print(f"plugin: {state}")
+                    print("plugin_path: ./privacy/privacy-guard")
+                    print(f"plugin_dir: {'present' if source.is_dir() else 'missing'}")
+                    print(f"plugin_entry: {'present' if (source / 'index.ts').is_file() or (source / 'package.json').is_file() else 'missing'}")
+                    if args.runtime:
+                        print(f"runtime_loader: {runtime_plugin_loader(source)}")
+                        print(f"travel_log_last: {travel_log_summary()}")
                 else:
                     print("valid")
         return 0
